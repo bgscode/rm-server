@@ -1,79 +1,213 @@
 name: Release
 
-# Runs when a version tag is pushed (npm run release), or by hand from the Actions tab.
-# By hand it only builds and tests; nothing is published.
+# Runs when a version tag is pushed (scripts/release.sh), or by hand from the Actions tab.
+# From a branch it builds, tests, and puts the installers on the "rust-test" pre-release. Installed apps ignore that one.
 on:
   push:
     tags: ['v*']
+    # Not main yet: installed test builds only accept updates signed with the key in the cache of the rust branch.
+    # Once TAURI_SIGNING_PRIVATE_KEY is set and one more rust build has moved them to real releases, use main here.
+    branches: [rust]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer push replaces the build that is still running. Releases are never cut short.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 env:
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+  TAURI_CLI: '2'
+  # Installed apps only accept updates signed with this key.
+  TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+  TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  # Next to the builds, not before them, so nobody waits for it.
+  tests:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, macos-latest] }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm run dist:win
-      - name: Install it, then update over it, on real Windows
-        shell: pwsh
-        run: ./scripts/test-installer.ps1
-      - uses: actions/upload-artifact@v4
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
-          name: windows
           path: |
-            dist/RM-Server-Setup-*.exe
-            dist/RM-Server-Setup-*.exe.blockmap
-            dist/latest.yml
-          if-no-files-found: error
+            ~/.cargo/registry
+            target
+          key: tests-${{ runner.os }}-${{ steps.libs.outputs.key }}
+          restore-keys: tests-${{ runner.os }}-
+      - run: REPEAT=3 ./scripts/test.sh --workspace
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ steps.libs.outputs.key }}
+          restore-keys: ${{ runner.os }}-
+      - uses: actions/cache@v4
+        if: github.ref_type == 'branch'
+        with: { path: test-key, key: 'test-signing-${{ runner.os }}' }
+      - run: ./scripts/signing-key.sh
+      - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
+      - run: rm -rf out && ./scripts/collect.sh out
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: out/RM-Server-*, if-no-files-found: error }
+
+  # An old version for the test below, built at the same time
+  windows-old:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ steps.libs.outputs.key }}
+          restore-keys: ${{ runner.os }}-
+      - uses: actions/cache@v4
+        if: github.ref_type == 'branch'
+        with: { path: test-key, key: 'test-signing-${{ runner.os }}' }
+      - run: ./scripts/signing-key.sh
+      - run: rm -rf target/release/bundle && ./scripts/build-old.sh --bundles nsis && cp target/release/bundle/nsis/*-setup.exe old.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: old-windows, path: old.exe, retention-days: 1, if-no-files-found: error }
+
+  windows-test:
+    needs: [windows, windows-old]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: out }
+      - uses: actions/download-artifact@v4
+        with: { name: old-windows }
+      - name: Replace the previous app, then update by itself, on real Windows
+        shell: pwsh
+        run: ./scripts/test-windows.ps1 old.exe out
 
   mac:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0' # the same for tests and app, so libraries are shared
+      BUNDLE: target/universal-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: 22, cache: npm }
-      - run: npm ci
-      - run: npm test
-      - run: npm run dist:mac
-      - name: An old version must update itself to this one
-        run: ./scripts/test-mac-update.sh
-      - uses: actions/upload-artifact@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: cache
         with:
-          name: mac
           path: |
-            dist/RM-Server-*.dmg
-            dist/RM-Server-*.zip
-            dist/update-mac.json
-          if-no-files-found: error
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ steps.libs.outputs.key }}
+          restore-keys: ${{ runner.os }}-
+      - uses: actions/cache@v4
+        if: github.ref_type == 'branch'
+        with: { path: test-key, key: 'test-signing-${{ runner.os }}' }
+      - run: ./scripts/signing-key.sh
+      - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
+      - run: rm -rf out && ./scripts/collect.sh out
+      - uses: actions/cache/save@v4
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+      - name: An old version must update itself to this one
+        run: |
+          ./scripts/build-old.sh --bundles app --target aarch64-apple-darwin
+          ./scripts/test-mac-update.sh "target/aarch64-apple-darwin/release/bundle/macos/RM Server.app" out
+      - uses: actions/upload-artifact@v4
+        with: { name: mac, path: out/RM-Server-*, if-no-files-found: error }
+
+  preview:
+    needs: [tests, windows-test, mac]
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: '{windows,mac}', path: out, merge-multiple: true }
+      - name: Replace the test installers
+        run: |
+          version=$(./scripts/version.sh)
+          python3 scripts/latest.py "$version" out "https://github.com/$GITHUB_REPOSITORY/releases/download/rust-test"
+          rm out/*.sig
+          gh release delete rust-test --yes --cleanup-tag 2>/dev/null || true
+          gh release create rust-test out/* --prerelease --target "$GITHUB_SHA" --title "RM Server $version (Rust) - test build" \
+            --notes "For trying out only. Do not install it on the office PC: it updates itself to the next test build, never to a real release."
 
   publish:
-    needs: [windows, mac]
+    needs: [tests, windows-test, mac]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
-      # RELEASE_TOKEN is only needed when the code lives in a different repo than the installers.
-      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { path: out, merge-multiple: true }
+        with: { pattern: '{windows,mac}', path: out, merge-multiple: true }
       - name: Publish
         run: |
-          version=$(node -p "require('./package.json').version")
-          repo=$(node -p "require('./package.json').updates.repo")
-          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          version=$(./scripts/version.sh)
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "::error::Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          python3 scripts/latest.py "$version" out "https://github.com/$GITHUB_REPOSITORY/releases/download/v$version"
+          rm out/*.sig
           # Draft first, so PCs never see a half-uploaded release.
-          gh release create "v$version" out/* --repo "$repo" --draft --title "RM Server $version" --notes "Windows: RM-Server-Setup-$version.exe. Mac: arm64 for M1 and newer, x64 for Intel."
-          gh release edit "v$version" --repo "$repo" --draft=false --latest
+          gh release create "v$version" out/* --draft --title "RM Server $version" --notes "Windows: RM-Server-$version-Setup.exe. Mac (all models): RM-Server-$version-Mac.dmg."
+          gh release edit "v$version" --draft=false --latest

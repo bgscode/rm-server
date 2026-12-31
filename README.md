@@ -23,15 +23,15 @@ RM Server aapki SQL query ko web API bana deta hai. Koi bhi app ek link kholkar 
 
 Windows 10 ya 11 (64-bit) chahiye.
 
-1. [Releases](https://github.com/bgscode/rm-server/releases/latest) kholein aur `RM-Server-Setup-….exe` download karein.
+1. [Releases](https://github.com/bgscode/rm-server/releases/latest) kholein aur `RM-Server-…-Setup.exe` download karein.
 2. File kholein. Windows "Windows protected your PC" dikhaye to **More info**, phir **Run anyway** dabayein. Installer par paid signature nahi hai, isliye ye aata hai.
 3. Install poora karein. App khud chalu ho jayegi aur ghadi ke paas (tray mein) icon dikhega.
 
-**Purana version laga hai?** Use uninstall na karein, naya installer usi ke upar chala dein. APIs aur keys bani rehti hain.
+**Purana version laga hai?** Use uninstall na karein, naya installer usi ke upar chala dein. Purani app khud hat jati hai, APIs aur keys bani rehti hain.
 
 ### Mac
 
-1. `RM-Server-…-arm64.dmg` (M1 ya naya) ya `RM-Server-…-x64.dmg` (Intel) download karein.
+1. `RM-Server-…-Mac.dmg` download karein. Yahi ek file M1 aur Intel dono Mac par chalti hai.
 2. File kholkar **RM Server** ko **Applications** mein daalein aur kholein.
 3. Mac rok de to **System Settings**, phir **Privacy & Security** mein neeche **Open Anyway** dabayein.
 
@@ -95,10 +95,30 @@ SQL data badalne wali ho (UPDATE, DELETE, INSERT) to test se pehle app poochti h
 | `__FY_START__` | Is financial year ki 1 April |
 | `__FY_CODE__` | Financial year ka code, jaise `26` |
 
+### Ek API kai stores par
+
+Normal API ek hi store par chalti hai, jiska naam call mein aata hai. Ek hi call mein kai stores ka data chahiye to API ke page par **Runs on** mein **Several stores** chunein. List khulegi, usme search, financial year aur group se chhaantein aur store chun lein. **Select all** se saare dikh rahe stores ek saath chun jaate hain.
+
+- **Test** mein bhi store nahi daalna padta: **Run test** saare chune hue stores par chalta hai. Sirf kuch par dekhna ho to **Only some** se chun lein.
+- Call mein `store` bhejne ki zaroorat nahi. Sirf kuch stores chahiye to `store=BV2,ME` bhejein. Wo stores API ki chuni hui list mein hone chahiye.
+- Koi store band ho to baaki ka data phir bhi aata hai. Band hone ke baad pehli call mein 30 second tak lag sakte hain, uske baad uska error turant aata hai aur app use peeche se dobara try karti rehti hai.
+- Aisi API sirf data padh sakti hai (SELECT). Data badalne wali SQL ek hi store par chalti hai.
+- Naya store khulne par use list mein khud jodna padta hai.
+
+### Folders
+
+Upar wale folder icon se naya folder banta hai. API ya folder ko pakad kar (drag) kisi folder par chhodein to wo uske andar chala jata hai. List ki khaali jagah par chhodein to sab folders se bahar aa jata hai. Isse API ka link nahi badalta.
+
 ### Speed
+
+Ye API ke **Settings** tab mein hai.
 
 - **Keep answer for:** wahi request itne second ke andar dobara aaye to SQL nahi chalta, pichla jawab mil jata hai. Live stock ya bill jaisi API mein ise 0 rakhein.
 - **Time limit:** query isse zyada chale to rok di jati hai.
+
+### Bada data
+
+Iske liye kuch set nahi karna padta. 1 MB se bada data memory ki jagah server PC ki disk par temporary file mein jama hota hai, phir chhote tukdon mein bheja jata hai aur file apne aap mit jati hai. Disk par 2 GB hamesha khaali chhodi jati hai. Data bhejna query poori hone ke baad shuru hota hai, isliye aadha data kabhi "sahi jawab" bankar nahi aata.
 
 ## API ko call karna
 
@@ -117,7 +137,7 @@ curl -H "X-API-Key: YOUR_API_KEY" "http://localhost:5000/api/item-price/?store=R
 - Date `2026-12-31` ya `31/12/2026` dono tarah chalti hai.
 - POST mein yahi values JSON body mein bhej sakte hain.
 
-API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka ready code milta hai.
+API ke page par **How to call it** tab mein cURL, JavaScript aur Python ka ready code milta hai.
 
 **Data mila (status 200):**
 
@@ -130,6 +150,21 @@ API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka re
 ```json
 { "message": "Data not found", "data": [] }
 ```
+
+**Several stores wali API ka jawab:** `data` mein har store ka apna hissa hota hai.
+
+```json
+{
+  "message": "Answered by 1 of 2 stores",
+  "summary": { "stores": 2, "ok": 1, "failed": 1, "rows": 1 },
+  "data": [
+    { "store": "BV2", "connection": "BV2 LIVE", "fiscalYear": "Live", "ok": true, "rows": 1, "data": [{ "ITM_CODE": "1001" }] },
+    { "store": "ME", "connection": "ME LIVE", "fiscalYear": "Live", "ok": false, "rows": 0, "error": { "code": "STORE_UNREACHABLE", "message": "…" }, "data": [] }
+  ]
+}
+```
+
+Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor dekhein. Saare store fail hon to error aata hai, aur sab chalein par data kahin na ho to 404.
 
 ## Error aaye to
 
@@ -164,6 +199,7 @@ API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka re
 | 503 | `STORE_CONNECTION_LOST` | Beech mein connection toota | Dobara bhejein |
 | 503 | `SQL_DEADLOCK` | Do queries aapas mein atak gayin | Dobara bhejein |
 | 503 | `SERVER_BUSY` | Bahut zyada queries chal rahi hain | Thodi der baad bhejein, slow API dhoondhein |
+| 507 | `ANSWER_TOO_LARGE` | Jawab itna bada hai ki server PC ki disk mein jagah nahi bachi | Disk khaali karein, ya kam din, columns ya stores maangein |
 | 504 | `QUERY_TIMEOUT` | Query time limit se lambi chali | Kam dinon ka data maangein ya limit badhayein |
 
 ## Har page kya karta hai
@@ -172,19 +208,19 @@ API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka re
 |---|---|
 | **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores |
 | **APIs** | API banana, badalna, test karna, purana version wapas lana |
-| **Requests** | Pichhle 14 din ki har request. Filter, search aur CSV download |
-| **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. **Check** se turant dekhein. Purane saal ke database **Past years** mein hain |
+| **Requests** | Pichhle 14 din ki har request. Fail hui request laal dikhti hai. Filter, search aur CSV download |
+| **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. Financial year aur group se chhaantein, **Check** se turant dekhein |
 | **System** | Backup, restore, limits aur server ka address |
 
 Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **Open logs folder** aur update ki jaankari hai. Koi store baar baar connect na ho to PC par notification aata hai.
 
 ## Update
 
-Version 2.1.0 ke baad Windows aur Mac dono par haath se update nahi karna padta. App start hone par aur har ghante naya version dekhti hai, aur khud download karti hai. Install tab hota hai jab koi query na chal rahi ho: raat 1 se 5 ke beech, ya 10 minute tak koi request na aaye. Tab server kareeb 1 minute band rehta hai.
+Version 3.0.0 ke baad Windows aur Mac dono par haath se update nahi karna padta. App khud har 2 minute mein naya version dekhti hai, download karti hai aur usi waqt install kar leti hai, din ho ya raat, window khuli ho ya band. Chalti hui query poori hone di jaati hai, phir server kuch second band rehta hai aur naya version chalu ho jata hai. Window khuli thi to wapas khul jati hai. Sirf bina save kiya SQL ho to app ruk jati hai, taaki woh kho na jaye.
 
 Turant karna ho to tray icon par right click karke **Check for updates** dabayein. Download poora hone par wahin **Install version … now** aa jata hai.
 
-2.1.0 se purane version mein ye suvidha nahi hai. Un par ek baar naya installer haath se chalana hoga.
+3.0.0 se purane version par ek baar naya installer haath se chalana hoga.
 
 ## Backup aur naya PC
 
@@ -212,13 +248,14 @@ Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke ap
 | `DB_REQUEST_TIMEOUT_MS` | 60000 | Query ki time limit (1000 = 1 second) |
 | `CACHE_MAX_MB` | 64 | Jawab yaad rakhne ki memory |
 | `LOG_RETENTION_DAYS` | 14 | Kitne din ka record rahe |
-| `CLUSTER_WORKERS` | 1 | Server ke process, 8 tak |
 
 ## Aam dikkatein
 
 **Doosre PC se link nahi khul raha.** `localhost` ki jagah server PC ka IP likhein (**System** page par likha hai). Phir bhi na khule to us PC ke Windows Firewall mein port 5000 allow karein. Router se ise seedha internet par na kholein.
 
-**Server chalu nahi ho raha.** Tray icon par right click karke **Show recent logs** dekhein. `EADDRINUSE` likha ho to port 5000 koi aur program use kar raha hai: `.env` mein `PORT` badlein.
+**Server chalu nahi ho raha.** Tray icon ke menu se **Open logs folder** kholkar sabse nayi `server` file dekhein. `could not start` likha ho to aksar port 5000 koi aur program use kar raha hota hai: `.env` mein `PORT` badlein.
+
+**Saare stores ek saath check karne hain.** Developer wale folder mein `cargo run --release -p rm-core -- check <data folder> <.env file>` chalayein. Har store ka OK ya fail hone ki wajah aa jati hai.
 
 **Ek hi store fail ho raha hai.** **Stores** page par us store ka **Check again** dabayein. Store wapas aane par connection khud ban jata hai, restart nahi karna padta.
 
@@ -229,10 +266,10 @@ Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke ap
 Code badal kar commit karne ke baad code wale folder mein ek command chalayein:
 
 ```
-npm run release
+scripts/release.sh 3.0.1
 ```
 
-Ye version number badhakar GitHub par bhejta hai. Baaki kaam GitHub khud karta hai:
+`3.0.1` ki jagah naya number likhein. Ye use GitHub par bhejta hai. Baaki kaam GitHub khud karta hai:
 
 1. Windows aur Mac ke installer banata hai.
 2. Asli Windows aur Mac computer par update karke dekhta hai ki app chalti hai aur keys bachi rehti hain.
@@ -240,17 +277,24 @@ Ye version number badhakar GitHub par bhejta hai. Baaki kaam GitHub khud karta h
 
 Kaam **Actions** tab mein dikhta hai. Publish hone ke baad sab computer khud update ho jate hain.
 
+**Pehli release se pehle ek baar:** GitHub par repo ke **Settings**, **Secrets and variables**, **Actions** mein `TAURI_SIGNING_PRIVATE_KEY` naam se signing key daalein. Installed apps sirf isi key se sign kiya hua update leti hain. Key kho gayi to har PC par naya installer haath se chalana padega, isliye uski ek copy surakshit jagah rakhein.
+
 Version kharab nikle to purana code naye, bade version number se dobara release karein.
 
 ## Developer ke liye
 
-Node.js 22 chahiye. `.env.example` ko `.env` naam se copy karke keys bharein.
+App Rust aur Tauri mein bani hai. [Rust](https://rustup.rs) chahiye, aur installer banane ke liye Node.js. `.env.example` ko `.env` naam se copy karke keys bharein.
+
+| Folder | Kya hai |
+|---|---|
+| `core` | Server: APIs, stores, SQL, record |
+| `app` | Tray icon, window, setup, auto-update |
+| `ui` | Admin ke pages |
+| `scripts` | Release aur update ke tests |
 
 | Command | Kaam |
 |---|---|
-| `npm install` | Pehli baar |
-| `npm run dev` | Sirf server |
-| `npm run tray` | Poori tray app |
-| `npm test` | Tests |
-| `npm run dist:win` | Windows installer, sirf apne computer par |
-| `npm run dist:mac` | Mac installer, sirf apne computer par |
+| `cargo run -p rm-core -- data .env` | Sirf server |
+| `cargo run -p rm-server-app` | Poori tray app |
+| `cargo test --workspace` | Tests |
+| `npx @tauri-apps/cli@2 build` | Installer, usi system ka jis par chalayein. `TAURI_SIGNING_PRIVATE_KEY` set hona chahiye |

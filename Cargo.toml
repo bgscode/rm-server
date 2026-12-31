@@ -1,0 +1,20 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+default-members = ["core"]
+
+[workspace.package]
+version = "3.1.0"
+edition = "2021"
+
+[profile.release]
+strip = true
+# No LTO: it re-optimizes every library on each build, which took most of the build time.
+lto = "off"
+
+# Quick builds for trying things out
+[profile.quick]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
