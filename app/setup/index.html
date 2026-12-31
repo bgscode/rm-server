@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Set up RM Server</title>
+  <link rel="stylesheet" href="setup.css" />
+</head>
+<body>
+  <h1>Set up RM Server</h1>
+  <p>You do this once on this computer. Updates keep these settings.</p>
+  <form id="form">
+    <label>API key<small>Your apps send this key, and you sign in with it. Use the same key your apps already have.</small>
+      <input name="apiKey" required autocomplete="off" /></label>
+    <label>Yonolight key<input name="yonolightKey" type="password" required autocomplete="off" /></label>
+    <label>Yonolight address<input name="yonolightUrl" required /></label>
+    <label>Port<input name="port" type="number" min="1" max="65535" required /></label>
+    <div id="error" role="alert"></div>
+    <div class="row">
+      <button class="primary" type="submit">Save and start</button>
+      <button type="button" id="pick">Use a settings file (.env)</button>
+      <button type="button" id="generate">New API key</button>
+    </div>
+  </form>
+  <script src="setup.js"></script>
+</body>
+</html>

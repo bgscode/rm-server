@@ -2,12 +2,13 @@
 #![allow(clippy::result_large_err)] // errors are rare here, and boxing them would only add noise
 mod admin;
 mod auth;
+pub mod check;
 pub mod connections;
-mod db;
+pub mod db;
 mod errors;
 pub mod http;
 pub mod log;
-mod metrics;
+pub mod metrics;
 mod params;
 mod registry;
 mod rows;

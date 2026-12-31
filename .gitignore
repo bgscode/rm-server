@@ -1,14 +1,10 @@
-node_modules/
 .env
 .DS_Store
 *.log
-bin/
-dist/
-dist-old/
-.tmpdir/
 # Saved APIs, logs and store passwords stay on this computer
 data/*
 !data/apis.seed.json
 
 target/
 app/gen/
+out/
