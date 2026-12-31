@@ -1,6 +1,5 @@
-//! Choices made in the admin screens, kept in options.json: the admin password, app keys, store checks, alerts, backup.
-//! Passwords and app keys are kept as hashes. Bot tokens and mail passwords have to stay readable, so the file is private.
-use crate::auth::{same_name, ADMIN};
+//! Choices made in the admin screens, kept in options.json: app keys, store checks, alerts, backup.
+//! App keys are kept as hashes. Bot tokens and mail passwords have to stay readable, so the file is private.
 use crate::connections::now_ms;
 use crate::errors::ApiError;
 use crate::log;
@@ -10,9 +9,6 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-
-/// Never matches anything. Used when the file is damaged, so the main key does not open the admin screens again.
-const LOCKED: &str = "locked";
 
 /// A key for one app: it runs the chosen APIs and nothing else.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -31,22 +27,6 @@ pub struct AppKey {
 impl AppKey {
     pub fn public(&self) -> Value {
         json!({ "id": self.id, "name": self.name, "tail": self.tail, "enabled": self.enabled, "apis": self.apis, "createdAt": self.created_at })
-    }
-}
-
-/// Someone who signs in with their own name and password.
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct User {
-    pub id: String,
-    pub name: String,
-    pub hash: String,
-    pub created_at: u64,
-}
-
-impl User {
-    pub fn public(&self) -> Value {
-        json!({ "id": self.id, "name": self.name, "createdAt": self.created_at })
     }
 }
 
@@ -180,10 +160,6 @@ impl Default for Backup {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Data {
-    /// None: the main API key signs in, as in earlier versions
-    pub admin_password: Option<String>,
-    /// People besides the admin
-    pub users: Vec<User>,
     pub keys: Vec<AppKey>,
     pub checks: Checks,
     pub alerts: Alerts,
@@ -205,27 +181,12 @@ fn new_secret() -> (String, String, String) {
     (hash_key(&key), key[key.len() - 4..].to_string(), key)
 }
 
-fn no_user() -> ApiError {
-    ApiError::not_found("This person is no longer in the list")
-}
-
 fn key_name(name: &str) -> Result<String, ApiError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
-        return Err(ApiError::invalid("Give the key a name of up to 60 letters, such as the app that will use it"));
+        return Err(ApiError::invalid("Give the key a name of up to 60 letters, such as the person or app that will use it"));
     }
     Ok(name.into())
-}
-
-fn user_name(name: &str) -> Result<String, ApiError> {
-    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    if name.is_empty() || name.chars().count() > 40 {
-        return Err(ApiError::invalid("Give a name of up to 40 letters"));
-    }
-    if same_name(&name, ADMIN) {
-        return Err(ApiError::invalid("This name is taken by the admin password. Choose another one"));
-    }
-    Ok(name)
 }
 
 impl Options {
@@ -237,8 +198,8 @@ impl Options {
         } else if let Some(d) = read(&file).or_else(|| read(&backup)) {
             d
         } else {
-            log!("options.json is damaged: app keys are off and nobody can sign in. Use “Reset admin password” in the tray menu");
-            Data { admin_password: Some(LOCKED.into()), ..Default::default() }
+            log!("options.json is damaged, and so is its copy: app keys, alerts and the backup folder have to be set again");
+            Data::default()
         };
         Options { file, data: Mutex::new(Arc::new(data)) }
     }
@@ -264,6 +225,11 @@ impl Options {
         Ok(out)
     }
 
+    /// Such an API runs with its own keys only, switched-off ones included, so switching one off never opens the API to others.
+    pub fn has_own_keys(&self, api: &str) -> bool {
+        self.get().keys.iter().any(|k| k.apis.iter().any(|a| a == api))
+    }
+
     pub fn find_key(&self, given: &str) -> Option<AppKey> {
         let hash = hash_key(given);
         self.get().keys.iter().find(|k| k.hash == hash).cloned()
@@ -273,14 +239,31 @@ impl Options {
     pub fn add_key(&self, name: &str, apis: &Value) -> Result<(AppKey, String), ApiError> {
         self.change(|d| {
             let name = key_name(name)?;
-            if d.keys.iter().any(|k| k.name.eq_ignore_ascii_case(&name)) {
-                return Err(ApiError::conflict(format!("There is already a key named {name}")));
+            let apis = store_ids(apis);
+            if apis.is_empty() {
+                return Err(ApiError::invalid("A key needs an API"));
+            }
+            if d.keys.iter().any(|k| k.name.to_lowercase() == name.to_lowercase() && k.apis.iter().any(|a| apis.contains(a))) {
+                return Err(ApiError::conflict(format!("This API already has a key named {name}")));
             }
             let (hash, tail, text) = new_secret();
-            let key = AppKey { id: uuid::Uuid::new_v4().to_string(), name, hash, tail, enabled: true, apis: store_ids(apis), created_at: now_ms() };
+            let key = AppKey { id: uuid::Uuid::new_v4().to_string(), name, hash, tail, enabled: true, apis, created_at: now_ms() };
             d.keys.push(key.clone());
             Ok((key, text))
         })
+    }
+
+    /// Names for the keys of an API that is about to be made.
+    pub fn new_key_names(sent: &Value) -> Result<Vec<String>, ApiError> {
+        let mut names: Vec<String> = vec![];
+        for name in sent.as_array().into_iter().flatten() {
+            let name = key_name(name.as_str().unwrap_or(""))?;
+            if names.iter().any(|n| n.to_lowercase() == name.to_lowercase()) {
+                return Err(ApiError::conflict(format!("Two keys are named {name}")));
+            }
+            names.push(name);
+        }
+        Ok(names)
     }
 
     fn with_key<T>(&self, id: &str, work: impl FnOnce(&mut AppKey) -> Result<T, ApiError>) -> Result<T, ApiError> {
@@ -319,33 +302,6 @@ impl Options {
         })
     }
 
-    pub fn add_user(&self, name: &str, hash: String) -> Result<User, ApiError> {
-        self.change(|d| {
-            let name = user_name(name)?;
-            if d.users.iter().any(|u| same_name(&u.name, &name)) {
-                return Err(ApiError::conflict(format!("There is already someone named {name}")));
-            }
-            let user = User { id: uuid::Uuid::new_v4().simple().to_string(), name, hash, created_at: now_ms() };
-            d.users.push(user.clone());
-            Ok(user)
-        })
-    }
-
-    pub fn set_user_password(&self, id: &str, hash: String) -> Result<(), ApiError> {
-        self.change(|d| {
-            d.users.iter_mut().find(|u| u.id == id).ok_or_else(no_user)?.hash = hash;
-            Ok(())
-        })
-    }
-
-    pub fn remove_user(&self, id: &str) -> Result<(), ApiError> {
-        self.change(|d| {
-            let before = d.users.len();
-            d.users.retain(|u| u.id != id);
-            if d.users.len() == before { Err(no_user()) } else { Ok(()) }
-        })
-    }
-
     /// Keys from a backup that are not here. Those that are here stay as they are.
     pub fn import_keys(&self, list: &Value) -> Result<usize, ApiError> {
         let sent: Vec<AppKey> = list.as_array().into_iter().flatten().filter_map(|k| serde_json::from_value(k.clone()).ok()).collect();
@@ -378,7 +334,7 @@ mod tests {
         let file = file();
         let o = Options::open(file.clone());
         let (key, text) = o.add_key(" Billing ", &json!(["a", "a", "b"])).unwrap();
-        assert!(o.add_key("billing", &json!([])).is_err());
+        assert!(o.add_key("billing", &json!(["b"])).is_err() && o.add_key("None", &json!([])).is_err());
         let saved = std::fs::read_to_string(&file).unwrap();
         assert!(!saved.contains(&text) && saved.contains(&key.hash));
         let o = Options::open(file);
@@ -394,26 +350,24 @@ mod tests {
     }
 
     #[test]
-    fn people_have_different_names_and_can_be_removed() {
+    fn a_damaged_file_comes_back_from_its_copy() {
         let file = file();
-        let o = Options::open(file.clone());
-        let asha = o.add_user(" Asha  Rao ", "h1".into()).unwrap();
-        assert_eq!(asha.name, "Asha Rao");
-        for bad in ["asha rao", "ADMIN", " ", &"x".repeat(41)] {
-            assert!(o.add_user(bad, "h".into()).is_err());
-        }
-        o.set_user_password(&asha.id, "h2".into()).unwrap();
-        assert_eq!(Options::open(file).get().users[0].hash, "h2");
-        assert!(!asha.public().to_string().contains("h1"));
-        o.remove_user(&asha.id).unwrap();
-        assert!(o.get().users.is_empty() && o.remove_user(&asha.id).is_err());
+        let key = Options::open(file.clone()).add_key("App", &json!(["a"])).unwrap().0;
+        std::fs::write(&file, "{oops").unwrap();
+        assert_eq!(Options::open(file).get().keys[0].id, key.id);
     }
 
     #[test]
-    fn a_damaged_file_locks_instead_of_opening() {
-        let file = file();
-        std::fs::write(&file, "{oops").unwrap();
-        assert_eq!(Options::open(file).get().admin_password.as_deref(), Some(LOCKED));
+    fn an_api_with_own_keys_is_closed_to_the_setup_key() {
+        let o = Options::open(file());
+        assert!(!o.has_own_keys("a"));
+        let (key, _) = o.add_key("Asha", &json!(["a"])).unwrap();
+        // The same name is fine for another API.
+        assert!(o.add_key("asha", &json!(["a"])).is_err() && o.add_key("Asha", &json!(["b"])).is_ok());
+        o.edit_key(&key.id, &json!({ "enabled": false })).unwrap();
+        assert!(o.has_own_keys("a"));
+        o.remove_key(&key.id).unwrap();
+        assert!(!o.has_own_keys("a"));
     }
 
     #[test]

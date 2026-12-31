@@ -33,7 +33,7 @@ pub struct Record {
     pub method: String,
     pub path: String,
     pub ip: String,
-    /// Name of the app key that was used; none for the main key
+    /// Name of the app key that was used; none for the key from the setup
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

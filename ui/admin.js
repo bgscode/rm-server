@@ -2,7 +2,6 @@ import { h, api, post, icon, toast, confirmBox } from './js/lib.js';
 import { hideTip } from './js/charts.js';
 import overview from './js/overview.js';
 import apis from './js/apis.js';
-import keys from './js/keys.js';
 import alerts from './js/alerts.js';
 import requests from './js/requests.js';
 import stores from './js/stores.js';
@@ -11,7 +10,6 @@ import system from './js/system.js';
 const PAGES = {
   overview: ['Overview', overview],
   apis: ['APIs', apis],
-  keys: ['Keys', keys],
   requests: ['Requests', requests],
   stores: ['Stores', stores],
   alerts: ['Alerts', alerts],
@@ -69,7 +67,7 @@ window.addEventListener('hashchange', async () => {
 });
 window.addEventListener('beforeunload', (e) => unsaved?.() && e.preventDefault());
 
-/** Name of the person; empty for the admin */
+/** The name given at sign-in, if any */
 let signedInAs = '';
 
 /* Theme */
@@ -114,18 +112,13 @@ function showLogin() {
   gate.hidden = false;
   $('loginName').value = localStorage.getItem('rm-name') || '';
   $('loginKey').focus();
-  api('/lock').then((l) => {
-    $('loginNameField').hidden = !l.people;
-    $('loginLabel').textContent = l.people ? 'Password' : l.passwordSet ? 'Admin password' : 'API key';
-    $('loginHelp').textContent = l.people ? 'Use your own name and password. You stay signed in for 24 hours.' : l.passwordSet ? 'Use the admin password. You stay signed in for 24 hours.' : 'Use the API key set on this computer. You stay signed in for 24 hours.';
-  }).catch(() => {});
 }
 function showApp() {
   gate.hidden = true;
   appEl.hidden = false;
   render();
   api('/session').then((s) => {
-    signedInAs = s.admin ? '' : s.name;
+    signedInAs = s.name;
     drawFoot();
   }).catch(() => {});
 }
@@ -140,14 +133,14 @@ $('loginForm').addEventListener('submit', async (e) => {
   loginError('');
   $('btnLogin').disabled = true;
   try {
-    const name = $('loginNameField').hidden ? '' : $('loginName').value.trim();
+    const name = $('loginName').value.trim();
     await post('/login', { name, apiKey: $('loginKey').value.trim() });
     localStorage.setItem('rm-name', name);
     $('loginKey').value = '';
     showApp();
   } catch (err) {
     if (err.retryAfterSec) return lock(err.retryAfterSec);
-    loginError(Number.isFinite(err.attemptsLeft) ? `That is not right. ${err.attemptsLeft} tries left.` : err.message);
+    loginError(Number.isFinite(err.attemptsLeft) ? `This is not the right key. ${err.attemptsLeft} tries left.` : err.message);
   }
   $('btnLogin').disabled = false;
   return undefined;

@@ -1,5 +1,4 @@
 import { h, api, post, icon, num, ms, bytes, toast, action, confirmBox, promptBox, copy, download, toCsv, emptyState, drawer, dateTime, segmented } from './lib.js';
-import { newKey } from './keys.js';
 import { pickStores } from './store-picker.js';
 import { yearOf, isLive } from './store-filter.js';
 
@@ -349,6 +348,24 @@ function samples(name, params, method, many) {
   };
 }
 
+/** Keys are shown once: only their hashes are kept. */
+function showKeys(keys) {
+  return new Promise((resolve) => {
+    const one = keys.length === 1;
+    const dlg = h('dialog', { class: 'confirm wide' },
+      h('h2', null, one ? `Key for ${keys[0].name}` : 'Your new keys'),
+      h('p', null, `Copy ${one ? 'it' : 'them'} now. For safety ${one ? 'it is' : 'they are'} not shown again. If a key gets lost, use “New key text”.`),
+      h('ul', { class: 'copy-list' }, keys.map((k) => h('li', null, h('div', null, !one && h('strong', null, k.name), h('code', { class: 'secret' }, k.key)),
+        h('button', { type: 'button', class: 'btn primary', 'aria-label': `Copy the key for ${k.name}`, onclick: () => copy(k.key, 'Key copied') }, 'Copy')))),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Done')));
+    // Escape must not lose a key that was not copied yet.
+    dlg.addEventListener('cancel', (e) => e.preventDefault());
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
 function drawEditor(root, item, { signal, go, guard }) {
   const isNew = !item.id;
   /** Connections it runs on together, or only ALL_STORES. Empty: one store, named by the caller. */
@@ -381,7 +398,7 @@ function drawEditor(root, item, { signal, go, guard }) {
   const askedParams = () => readParams().filter((p) => !stores.length || !['store', 'fiscalYear'].includes(p.type));
   const read = () => ({
     name: f.name.value.trim(), description: f.description.value.trim(), group: f.group.value.trim(), methods: f.method.value ? f.method.value.split(',') : [], enabled: f.enabled.checked,
-    stores, sql: f.sql.value, params: readParams(), cacheSeconds: Number(f.cache.value) || 0, timeoutMs: (Number(f.timeout.value) || 0) * 1000,
+    ...(isNew && { keys: keysToMake() }), stores, sql: f.sql.value, params: readParams(), cacheSeconds: Number(f.cache.value) || 0, timeoutMs: (Number(f.timeout.value) || 0) * 1000,
   });
 
   function markError(line) {
@@ -463,6 +480,14 @@ function drawEditor(root, item, { signal, go, guard }) {
     }));
   }
 
+  /** Names of keys that are made together with a new API */
+  const pending = [];
+  let keyCount = 0;
+  const keyName = h('input', { maxlength: 60, placeholder: 'Who will use it, like Billing app', 'aria-label': 'Name of the new key', autocomplete: 'off',
+    onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); addKey(); } } });
+  /** With a name that was typed but not added yet */
+  const keysToMake = () => [...pending, keyName.value.trim()].filter(Boolean);
+
   let codeTab = 'Link';
   function drawCode() {
     const name = f.name.value.trim().replace(/^\/+|\/+$/g, '');
@@ -518,16 +543,16 @@ function drawEditor(root, item, { signal, go, guard }) {
     const r = isNew ? await post('/apis', body) : await api(`/apis/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
     saved = JSON.stringify(read());
     guard(null);
-    if (isNew) openTab = 'call'; // nothing can call it until a key has access
-    toast(isNew ? `${r.data.name} is live. Now choose its keys` : 'Saved');
+    if (r.keys?.length) await showKeys(r.keys);
+    toast(isNew ? `${r.data.name} is ${r.data.enabled ? 'live' : 'saved, but off'}` : 'Saved');
     go(`apis/${r.data.id}`, true);
   }
 
-  const panes = { query: h('div', { class: 'tab-pane' }), settings: h('div', { class: 'tab-pane' }), call: h('div', { class: 'tab-pane' }) };
+  const panes = { query: h('div', { class: 'tab-pane' }), settings: h('div', { class: 'tab-pane' }), keys: h('div', { class: 'tab-pane' }), call: h('div', { class: 'tab-pane' }) };
   const tabs = h('div', { class: 'tabs', role: 'group', 'aria-label': 'Parts of this API' });
   function showTab(name) {
     openTab = name;
-    tabs.replaceChildren(...[['query', 'SQL and test'], ['settings', 'Settings'], ['call', 'How to call it']].map(([k, label]) =>
+    tabs.replaceChildren(...[['query', 'SQL and test'], ['settings', 'Settings'], ['keys', keyCount ? `API keys (${num(keyCount)})` : 'API keys'], ['call', 'How to call it']].map(([k, label]) =>
       h('button', { type: 'button', 'aria-pressed': String(k === name), onclick: () => { showTab(k); tabs.querySelector('[aria-pressed="true"]').focus(); } }, label)));
     for (const [k, el] of Object.entries(panes)) el.hidden = k !== name;
     if (name === 'query') drawLines(); // its height cannot be measured while hidden
@@ -636,32 +661,82 @@ function drawEditor(root, item, { signal, go, guard }) {
   panes.settings.append(
     h('section', null, h('h3', null, 'About'), h('div', { class: 'field-row' }, field('Description', f.description), field('Folder', f.group, 'Left empty, the folder comes from the name: matka/test goes in matka. Write / to keep it outside every folder.'))),
     h('section', null, h('h3', null, 'Speed'), h('div', { class: 'field-row' }, cacheField, field('Time limit (seconds)', f.timeout, 'A query still running after this is stopped.'))));
-  const access = h('section', null);
-  async function drawAccess() {
-    const d = await api('/keys', { signal });
-    const none = !d.main.includes(item.id) && !d.data.some((k) => k.apis.includes(item.id));
-    const tick = (label, note, on, save) => h('label', { class: 'pick key-pick' }, h('input', { type: 'checkbox', checked: on, onchange: action(async (e) => {
-      const add = e.target.checked;
-      try {
-        // From the server again: it may have changed on another screen.
-        const now = await api('/keys');
-        await save(now, (ids) => (add ? [...ids, item.id] : ids.filter((id) => id !== item.id)));
-        toast(add ? `${label} can call it` : `${label} can no longer call it`);
-      } finally {
-        await drawAccess();
-      }
-    }) }), h('strong', null, label), h('span', { class: 'quiet' }, note));
-    const put = (path, apis) => api(path, { method: 'PUT', body: JSON.stringify({ apis }) });
-    access.replaceChildren(h('div', { class: 'panel-head' }, h('h3', null, 'Keys that can call it'),
-      h('button', { type: 'button', class: 'btn small', onclick: action(async () => { if (await newKey(list, [item.id])) await drawAccess(); }) }, icon('plus'), 'New key')),
-      none ? h('p', { class: 'form-error' }, 'No key can call this API yet. Choose one, or make a new key.') : '',
-      h('div', { class: 'key-box' },
-        d.data.map((k) => tick(k.name, k.enabled ? `…${k.tail}` : 'Switched off', k.apis.includes(item.id), (now, change) => put(`/keys/${k.id}`, change(now.data.find((x) => x.id === k.id)?.apis || [])))),
-        tick('Main key', 'The key your older apps use', d.main.includes(item.id), (now, change) => put('/keys/main', change(now.main)))));
+  const access = h('section', { class: 'stack' });
+  const setKeyCount = (n) => {
+    if (n === keyCount) return;
+    keyCount = n;
+    showTab(openTab);
+  };
+  const keyRow = (name, note, off, ...buttons) => h('li', { class: off ? 'off' : null }, h('div', null, h('strong', null, name), h('span', { class: 'quiet' }, note)), h('div', { class: 'actions' }, buttons));
+  const small = (label, name, onclick, more = '') => h('button', { type: 'button', class: `btn small ${more}`, 'aria-label': `${label}: ${name}`, onclick }, label);
+
+  function drawKeys(rows, open) {
+    access.replaceChildren(
+      h('div', null, h('h3', null, 'Who can call this API'),
+        h('p', { class: 'quiet' }, open ? 'Now: the API key from the setup. Create keys here to give each person or app their own; then only those work for this API.'
+          : 'Only the keys below. The API key from the setup does not work for this API.')),
+      h('div', { class: 'key-add' }, keyName, h('button', { type: 'button', class: 'btn', onclick: () => addKey() }, icon('plus'), isNew ? 'Add key' : 'Create key')),
+      rows.length ? h('ul', { class: 'copy-list key-list' }, rows) : '');
+    setKeyCount(rows.length);
   }
-  if (isNew) access.append(h('h3', null, 'Keys that can call it'), h('p', { class: 'quiet' }, 'Create the API first, then choose its keys here. The main key does not open new APIs.'));
-  else drawAccess().catch((err) => signal.aborted || access.replaceChildren(h('p', { class: 'form-error' }, err.message)));
-  panes.call.append(access, h('section', null, codeBox));
+  function drawPending() {
+    drawKeys(pending.map((name, i) => keyRow(name, 'Made when you create the API', false, small('Remove', name, () => { pending.splice(i, 1); drawPending(); }))), !pending.length);
+  }
+  async function loadKeys() {
+    const { data } = await api('/keys', { signal });
+    const mine = data.filter((k) => k.apis.includes(item.id));
+    const change = (k, body) => api(`/keys/${k.id}`, { method: 'PUT', body: JSON.stringify(body) });
+    drawKeys(mine.map((k) => keyRow(k.name, `Ends in ${k.tail}, made ${dateTime(k.createdAt)}${k.enabled ? '' : '. Switched off'}`, !k.enabled,
+      h('label', { class: 'switch' }, h('input', { type: 'checkbox', role: 'switch', checked: k.enabled, 'aria-label': `${k.name} works`, onchange: action(async (e) => {
+        const enabled = e.target.checked;
+        try {
+          await change(k, { enabled });
+          toast(`${k.name} is ${enabled ? 'on' : 'off'}`);
+        } finally {
+          await loadKeys();
+        }
+      }) })),
+      small('New key text', k.name, action(async () => {
+        if (!(await confirmBox(`New key text for ${k.name}?`, 'The present text stops working straight away.', 'Make new text'))) return;
+        const r = await post(`/keys/${k.id}/renew`);
+        await showKeys([{ name: k.name, key: r.key }]);
+        await loadKeys();
+      })),
+      small('Delete', k.name, action(async () => {
+        const last = mine.length === 1;
+        if (!(await confirmBox(`Delete the key ${k.name}?`, `Whoever uses it can no longer call this API.${last ? ' It is the last key, so the API key from the setup works for this API again.' : ''}`, 'Delete key'))) return;
+        const others = k.apis.filter((id) => id !== item.id);
+        // A key can also belong to other APIs; it stays there.
+        if (others.length) await change(k, { apis: others });
+        else await api(`/keys/${k.id}`, { method: 'DELETE' });
+        toast(`${k.name} deleted`);
+        await loadKeys();
+      }), 'danger-text'))), !mine.length);
+  }
+  const addKey = action(async () => {
+    const name = keyName.value.trim();
+    if (!name) {
+      keyName.focus();
+      return;
+    }
+    if (isNew) {
+      if (pending.some((n) => n.toLowerCase() === name.toLowerCase())) throw new Error(`There is already a key named ${name}`);
+      pending.push(name);
+      keyName.value = '';
+      drawPending();
+      keyName.focus();
+      return;
+    }
+    if (!keyCount && !(await confirmBox('Give this API its own key?', 'From now on only its own keys work here. Apps that call this API with the API key from the setup stop until they get the new key.', 'Create key', false))) return;
+    const r = await post('/keys', { name, apis: [item.id] });
+    keyName.value = '';
+    await showKeys([{ name: r.data.name, key: r.key }]);
+    await loadKeys();
+  });
+  if (isNew) drawPending();
+  else loadKeys().catch((err) => signal.aborted || access.replaceChildren(h('p', { class: 'form-error' }, err.message)));
+  panes.keys.append(access);
+  panes.call.append(h('section', null, codeBox));
 
   const form = h('form', { onsubmit: (e) => { e.preventDefault(); action(save)(); }, oninput: (e) => testBox.contains(e.target) || access.contains(e.target) || changed(), onchange: (e) => testBox.contains(e.target) || access.contains(e.target) || changed() },
     h('header', { class: 'editor-head' }, h('div', null, title, dirty),

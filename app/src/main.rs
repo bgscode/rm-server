@@ -405,7 +405,6 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &line()?,
             &CheckMenuItem::with_id(app, "login", login, true, autostart::is_on(app), None::<&str>)?,
             &item("logs", "Open logs folder", true)?,
-            &item("password", "Reset admin password", true)?,
             &line()?,
             &item("quit", "Quit", true)?,
         ],
@@ -453,32 +452,9 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let dir = app.state::<App>().data.join("logs");
                 let _ = app.opener().open_path(dir.to_string_lossy(), None::<&str>);
             }
-            "password" => reset_password(&app),
             "quit" => quit(&app).await,
             _ => {}
         }
-    });
-}
-
-/// For a forgotten password. Whoever can use this menu can read the settings file too.
-fn reset_password(app: &AppHandle) {
-    let buttons = MessageDialogButtons::OkCancelCustom("Reset password".into(), "Cancel".into());
-    let ask = "Reset the admin password? Until you set a new one on the Keys page, you sign in with the main API key.";
-    let app2 = app.clone();
-    app.dialog().message(ask).title("RM Server").buttons(buttons).show(move |yes| {
-        if !yes {
-            return;
-        }
-        spawn(async move {
-            let done = match app2.state::<App>().server.lock().await.as_ref() {
-                Some(r) => r.reset_password(),
-                None => Err("Start the server first.".into()),
-            };
-            match done {
-                Ok(()) => notify(&app2, "Admin password reset", "Sign in with the main API key."),
-                Err(e) => notify(&app2, "Password not reset", &e),
-            }
-        });
     });
 }
 

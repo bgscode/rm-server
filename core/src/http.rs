@@ -171,14 +171,12 @@ impl Server {
         let dir = settings.data_dir.clone();
         let catalog = Arc::new(Catalog::new(&settings));
         let options = Options::open(dir.join("options.json"));
-        let auth = Auth::new(settings.get("RM_API_KEY"), options.get().admin_password.clone());
-        auth.set_users(options.get().users.clone());
         Arc::new(Server {
             registry: Registry::open(dir.join("apis.json"), seed),
             metrics: Metrics::open(dir.join("logs"), limits.log_memory, limits.log_retention_days),
             db: Db::new(limits.clone(), catalog.clone(), dir.clone()),
             catalog,
-            auth,
+            auth: Auth::new(settings.get("RM_API_KEY")),
             cache: Mutex::new(Cache::new(limits.cache_max_bytes)),
             flights: Mutex::default(),
             started: Instant::now(),
@@ -217,7 +215,7 @@ impl Server {
         })
     }
 
-    /// The app key that was sent, or None for the main key.
+    /// The app key that was sent, or None for the key from the setup.
     fn check_key(&self, ctx: &Ctx) -> Result<Option<AppKey>, ApiError> {
         if !self.auth.configured() {
             return Err(ApiError::new(503, "AUTH_NOT_CONFIGURED", "API key auth is not configured")
@@ -234,10 +232,10 @@ impl Server {
                         return Ok(Some(k));
                     }
                     Err(ApiError::new(403, "API_KEY_OFF", format!("The key \"{}\" is switched off", k.name))
-                        .hint("Switch it on in RM Server → Keys, or use another key."))
+                        .hint("Switch it on in RM Server: open the API, then API keys."))
                 }
                 None => Err(ApiError::new(401, "API_KEY_INVALID", "Invalid API key")
-                    .hint("This key is not known on this server. Keys are on the Keys page of RM Server.")),
+                    .hint("This key is not known on this server. In RM Server, open the API and look under API keys.")),
             },
         }
     }
@@ -270,10 +268,13 @@ impl Server {
                 .hint("Check the API name. All live names are on the APIs page of RM Server.");
             return self.fail(ctx, e, None);
         };
-        if !key.as_ref().map_or(api.main_key, |k| k.apis.contains(&api.id)) {
-            let who = key.map_or("The main key".into(), |k| format!("The key \"{}\"", k.name));
-            let e = ApiError::new(403, "API_NOT_ALLOWED", format!("{who} may not call API \"{}\"", api.name))
-                .hint("Give a key access to this API in RM Server → Keys, and send that key.");
+        let own_keys = self.options.has_own_keys(&api.id);
+        if !key.as_ref().map_or(!own_keys, |k| k.apis.contains(&api.id)) {
+            let (who, hint) = match key {
+                None => ("The key from the setup".to_string(), "This API has its own keys. Send one of those."),
+                Some(k) => (format!("The key \"{}\"", k.name), "Send a key of this API. In RM Server, open the API and look under API keys."),
+            };
+            let e = ApiError::new(403, "API_NOT_ALLOWED", format!("{who} may not call API \"{}\"", api.name)).hint(hint);
             return self.fail(ctx, e, Some(&api.name));
         }
         if !api.enabled {
@@ -424,18 +425,6 @@ impl Running {
         self.server.metrics.flush();
         self.server.db.close_all();
         log!("Server stopped");
-    }
-
-    /// Back to signing in with the main key. Only offered on the server computer itself.
-    pub fn reset_password(&self) -> Result<(), String> {
-        let forget = |d: &mut crate::options::Data| {
-            d.admin_password = None;
-            Ok(())
-        };
-        self.server.options.change(forget).map_err(|e| e.message)?;
-        self.server.auth.set_password(None);
-        log!("admin password reset from the tray menu");
-        Ok(())
     }
 
     /// False if the server ended by itself.

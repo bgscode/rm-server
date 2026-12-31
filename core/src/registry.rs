@@ -37,8 +37,6 @@ pub struct Api {
     pub read_only: bool,
     /// Connection ids it runs on together, or only `ALL_STORES`. Empty means one store, named by the caller.
     pub stores: Vec<String>,
-    /// Whether the main key may call it. APIs made before there were app keys: yes. New ones: no.
-    pub main_key: bool,
 }
 
 impl Api {
@@ -57,14 +55,9 @@ impl Api {
             updated_at: text("updatedAt"),
             read_only: is_read_only(&sql),
             stores: a.get("stores").map_or(vec![], store_ids),
-            main_key: main_key(a),
             sql,
         }
     }
-}
-
-pub fn main_key(a: &Json) -> bool {
-    a.get("mainKey") != Some(&Value::Bool(false))
 }
 
 /// A list of ids without blanks and repeats.
@@ -328,9 +321,6 @@ impl State {
         api.insert("sql".into(), json!(sql));
         api.insert("params".into(), clean_params(input.get("params"))?);
         put_options(&mut api, input)?;
-        if !main_key(input) {
-            api.insert("mainKey".into(), json!(false));
-        }
         let at = now();
         api.insert("createdAt".into(), at.clone());
         api.insert("updatedAt".into(), at);
@@ -450,9 +440,7 @@ impl Registry {
 
     pub fn create(&self, input: &Json) -> Result<Json, ApiError> {
         let mut s = self.fresh();
-        let mut api = s.build(input)?;
-        // A new API is closed until someone gives a key access to it.
-        api.insert("mainKey".into(), json!(false));
+        let api = s.build(input)?;
         let mut apis = s.apis.clone();
         apis.push(api.clone());
         self.save(&mut s, apis)?;
@@ -469,19 +457,6 @@ impl Registry {
         apis[i] = updated.clone();
         self.save(&mut s, apis)?;
         Ok(updated)
-    }
-
-    /// Exactly these APIs can be called with the main key.
-    pub fn set_main_key(&self, ids: &[String]) -> Result<(), ApiError> {
-        let mut s = self.fresh();
-        let mut apis = s.apis.clone();
-        for api in &mut apis {
-            let open = ids.iter().any(|id| id == str_of(api, "id"));
-            if open != main_key(api) {
-                api.insert("mainKey".into(), json!(open));
-            }
-        }
-        self.save(&mut s, apis)
     }
 
     pub fn remove(&self, id: &str, by: &str) -> Result<(), ApiError> {
@@ -813,22 +788,6 @@ mod tests {
         assert_eq!(r.update(id, &obj(json!({"sql":"DELETE FROM X"})), "Asha").unwrap_err().code, "VALIDATION");
         r.update(id, &obj(json!({"stores":[],"sql":"DELETE FROM X"})), "Asha").unwrap();
         assert!(r.find("many").unwrap().stores.is_empty());
-    }
-
-    #[test]
-    fn new_apis_are_closed_to_the_main_key() {
-        let r = registry("keys");
-        r.import(&[json!({"id":"old","name":"old","sql":"SELECT 1"}), json!({"id":"shut","name":"shut","sql":"SELECT 1","mainKey":false})], "Asha").unwrap();
-        let new = id_of(&r.create(&obj(json!({"name":"new","sql":"SELECT 1"}))).unwrap());
-        let open = |n: &str| r.find(n).unwrap().main_key;
-        assert_eq!((open("old"), open("shut"), open("new")), (true, false, false));
-        assert_eq!(r.find("old").unwrap().id, "old");
-        // Saving or restoring an API does not open or close it.
-        r.update(&new, &obj(json!({"sql":"SELECT 2","mainKey":true})), "Asha").unwrap();
-        r.restore(r.history()[0]["id"].as_str().unwrap(), "Asha").unwrap();
-        assert!(!open("new"));
-        r.set_main_key(&[new]).unwrap();
-        assert_eq!((open("old"), open("shut"), open("new")), (false, false, true));
     }
 
     fn id_of(api: &Json) -> String {

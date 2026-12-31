@@ -1,4 +1,44 @@
-import { h, api, post, poll, pageHead, pageTop, num, bytes, duration, ago, action, toast, copy, confirmBox, dateTime, emptyState, download } from './lib.js';
+import { h, icon, api, post, poll, pageHead, pageTop, num, bytes, duration, ago, action, toast, copy, confirmBox, dateTime, emptyState, download } from './lib.js';
+
+/** Pick a folder of the server computer. A browser's own dialog would show the folders of the wrong computer. */
+function pickFolder(start) {
+  return new Promise((resolve) => {
+    let answer = null;
+    let here = '';
+    const places = h('div', { class: 'places' });
+    const path = h('input', { 'aria-label': 'Folder path', spellcheck: 'false', autocomplete: 'off' });
+    const rows = h('ul', { class: 'folder-rows' });
+    const problem = h('p', { class: 'form-error', role: 'alert', hidden: true });
+    const choose = h('button', { type: 'button', class: 'btn primary', onclick: () => { answer = here; dlg.close(); } }, 'Use this folder');
+    async function open(where) {
+      choose.disabled = true;
+      try {
+        const d = await api(`/settings/folders?path=${encodeURIComponent(where)}`);
+        here = d.path;
+        path.value = d.path;
+        problem.hidden = true;
+        places.replaceChildren(...d.places.map((p) => h('button', { type: 'button', class: 'btn small', 'aria-pressed': String(p.path === here), onclick: () => open(p.path) }, p.name)));
+        const row = (name, to, up) => h('li', null, h('button', { type: 'button', onclick: () => open(to) }, icon(up ? 'up' : 'folder'), h('span', null, name)));
+        rows.replaceChildren(...(d.parent ? [row('Up one folder', d.parent, true)] : []), ...d.folders.map((x) => row(x.name, x.path)),
+          ...(d.folders.length ? [] : [h('li', { class: 'quiet' }, 'No folders inside this one.')]));
+        rows.scrollTop = 0;
+      } catch (err) {
+        problem.textContent = err.message;
+        problem.hidden = false;
+      }
+      choose.disabled = !here;
+    }
+    const dlg = h('dialog', { class: 'confirm wide' }, h('h2', null, 'Choose the backup folder'),
+      h('p', null, 'These are folders on the RM Server computer.'),
+      h('div', { class: 'stack tight' }, places,
+        h('form', { class: 'key-add', onsubmit: (e) => { e.preventDefault(); open(path.value.trim()); } }, path, h('button', { type: 'submit', class: 'btn' }, 'Open')), problem, rows),
+      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'), choose));
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(answer); });
+    document.body.append(dlg);
+    dlg.showModal();
+    open(start).then(() => here || open(''));
+  });
+}
 
 /** Name in .env → label, unit, and how many of the unit in .env make one here */
 const LIMITS = {
@@ -19,7 +59,7 @@ export default async function system(view, { signal, guard }) {
   const vitals = h('section', { class: 'panel figures four', 'aria-label': 'Server now' });
   const address = h('section', { class: 'panel' });
   const server = h('section', { class: 'panel' });
-  const daily = h('div', { class: 'stack' });
+  const daily = h('div', { class: 'daily' });
   const files = h('details', { class: 'panel fold' });
   const history = h('section', { class: 'panel' });
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: action(async () => {
@@ -30,7 +70,7 @@ export default async function system(view, { signal, guard }) {
     try { json = JSON.parse(await picked.text()); } catch { throw new Error('This file is not a valid backup'); }
     const list = Array.isArray(json) ? json : json.apis;
     if (!Array.isArray(list)) throw new Error('This file has no APIs in it');
-    if (!(await confirmBox('Load this backup?', `It has ${list.length} APIs. APIs with the same name are replaced; the old versions stay in the history below. Nothing is deleted.${json.keys?.length ? ` App keys in the file that are not on this computer come back too, also ones you deleted.` : ''}`, 'Load backup', false))) return;
+    if (!(await confirmBox('Load this backup?', `It has ${list.length} APIs. APIs with the same name are replaced; the old versions stay in the history below. Nothing is deleted.${json.keys?.length ? ` API keys in the file that are not on this computer come back too, also ones you deleted.` : ''}`, 'Load backup', false))) return;
     const r = await post('/import', { apis: list, keys: json.keys });
     toast(`${r.added} added, ${r.updated} replaced${r.keys ? `, ${r.keys} keys back` : ''}`);
     await loadHistory();
@@ -39,14 +79,14 @@ export default async function system(view, { signal, guard }) {
   view.append(
     pageTop(pageHead('System', version)), vitals,
     h('div', { class: 'split even' }, address,
-      h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Backup')),
-        h('p', { class: 'quiet' }, 'Save all APIs to a file, or load them on another computer. Passwords are never in this file.'), daily,
-        h('div', { class: 'actions' },
-          h('button', { class: 'btn primary', onclick: action(async () => {
-            const d = await api('/export');
-            download(`rm-server-apis-${d.exportedAt.slice(0, 10)}.json`, JSON.stringify(d, null, 2), 'application/json');
-          }) }, 'Download backup'),
-          h('button', { class: 'btn', onclick: () => file.click() }, 'Load backup'), file))),
+      h('section', { class: 'panel' }, daily,
+        h('div', { class: 'by-hand' }, h('div', null, h('strong', null, 'Backup file'), h('p', { class: 'quiet' }, 'All APIs in one file, to keep or to load on another computer. No passwords in it.')),
+          h('div', { class: 'actions' },
+            h('button', { type: 'button', class: 'btn', onclick: action(async () => {
+              const d = await api('/export');
+              download(`rm-server-apis-${d.exportedAt.slice(0, 10)}.json`, JSON.stringify(d, null, 2), 'application/json');
+            }) }, 'Download'),
+            h('button', { type: 'button', class: 'btn', onclick: () => file.click() }, 'Load a file'), file)))),
     server, history, files);
 
   const clearCache = action(async () => { await post('/cache/clear'); toast('Cache cleared'); await loadFacts(); });
@@ -95,11 +135,11 @@ export default async function system(view, { signal, guard }) {
   function drawServer({ port, yonolightUrl, limits }) {
     ownPort = port;
     const text = (value, props) => h('input', { value: value ?? '', spellcheck: 'false', autocomplete: 'off', ...props });
-    const secret = () => text('', { type: 'password', autocomplete: 'new-password', placeholder: 'Leave empty to keep it' });
+    const secret = () => text('', { type: 'password', autocomplete: 'new-password', placeholder: '••••••••••••' });
     const f = { port: text(port, { type: 'number', min: 1, max: 65535, required: true }), yonolightUrl: text(yonolightUrl, { required: true }), mainKey: secret(), yonolightKey: secret() };
     const boxes = Object.fromEntries(limits.map((l) => {
       const per = LIMITS[l.name][2] || 1;
-      return [l.name, text(l.value === '' ? '' : Number(l.value) / per, { type: 'number', min: Math.ceil(l.min / per), max: l.max / per, step: per > 1 ? 'any' : 1, placeholder: `${num(l.usual / per)} (usual)` })];
+      return [l.name, text(l.value === '' ? '' : Number(l.value) / per, { type: 'number', min: Math.ceil(l.min / per), max: l.max / per, step: per > 1 ? 'any' : 1, placeholder: num(l.usual / per) })];
     }));
     const read = () => ({
       ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value.trim()])),
@@ -107,14 +147,16 @@ export default async function system(view, { signal, guard }) {
     });
     const before = JSON.stringify(read());
     guard(() => JSON.stringify(read()) !== before);
-    const save = h('button', { type: 'submit', class: 'btn primary' }, 'Save and restart');
-    server.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Settings'), h('p', { class: 'quiet' }, 'Saving restarts the server. It is away for a few seconds.')),
-      h('form', { class: 'stack', onsubmit: (e) => {
+    const save = h('button', { type: 'submit', class: 'btn primary', disabled: true }, 'Save and restart');
+    const group = (name, about, ...fields) => h('div', { class: 'set-group' }, h('div', null, h('h3', null, name), h('p', { class: 'quiet' }, about)), h('div', { class: 'set-fields' }, fields));
+    const withUnit = (el, unit) => (unit ? h('span', { class: 'with-unit' }, el, h('span', null, unit)) : el);
+    server.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Settings')),
+      h('form', { oninput: () => { save.disabled = JSON.stringify(read()) === before; }, onsubmit: (e) => {
         e.preventDefault();
         action(async () => {
           const next = read();
           const portNow = Number(next.port);
-          const risk = [portNow !== port && `Every app must call port ${portNow} instead of ${port}.`, next.mainKey && 'Apps that use the present main key stop working until they get the new one.'].filter(Boolean).join(' ');
+          const risk = [portNow !== port && `Every app must call port ${portNow} instead of ${port}.`, next.mainKey && 'Apps that use the present API key stop working until they get the new one, and you sign in with the new one.'].filter(Boolean).join(' ');
           if (!(await confirmBox('Save and restart the server?', risk || 'Running requests are finished first. New ones fail for a few seconds.', 'Save and restart', Boolean(risk)))) return;
           save.disabled = true;
           try {
@@ -128,12 +170,13 @@ export default async function system(view, { signal, guard }) {
           await comeBack(portNow);
         })();
       } },
-        h('div', { class: 'field-row' }, field('Port', f.port), field('Main API key', f.mainKey, 'The key your older apps use. Keys for single apps are on the Keys page.')),
-        h('div', { class: 'field-row' }, field('Yonolight address', f.yonolightUrl), field('Yonolight key', f.yonolightKey)),
-        h('details', { class: 'how' }, h('summary', null, 'Limits: how much work the server takes on at once'),
-          h('p', { class: 'quiet' }, 'Leave a box empty for the usual value.'),
-          h('div', { class: 'field-row even' }, Object.entries(boxes).map(([k, el]) => field(LIMITS[k][1] ? `${LIMITS[k][0]} (${LIMITS[k][1]})` : LIMITS[k][0], el)))),
-        h('div', { class: 'actions' }, save)));
+        group('This server', 'Where apps find it, and the key from the setup. That key opens these screens, and every API that has no keys of its own.',
+          field('Port', f.port), field('New API key', f.mainKey, 'Empty keeps the present key.')),
+        group('Yonolight', 'Where the list of stores comes from.',
+          field('Address', f.yonolightUrl), field('New Yonolight key', f.yonolightKey, 'Empty keeps the present key.')),
+        group('Limits', 'How much work the server takes on at once. An empty box uses the usual value, shown in grey.',
+          Object.entries(boxes).map(([k, el]) => field(LIMITS[k][0], withUnit(el, LIMITS[k][1])))),
+        h('div', { class: 'actions set-save' }, h('span', { class: 'quiet' }, 'Saving restarts the server. It is away for a few seconds.'), save)));
   }
 
   /** Wait for the restarted server, then open this page again, on the new port if it changed. */
@@ -154,29 +197,30 @@ export default async function system(view, { signal, guard }) {
     throw new Error('The server has not come back yet. Look at the tray icon on the server computer.');
   }
 
-  function drawDaily({ backup: b, cloudFolders }) {
-    const folder = h('input', { value: b.folder, list: 'cloud-folders', spellcheck: 'false', placeholder: 'None: only on this computer' });
-    const on = h('input', { type: 'checkbox', role: 'switch', checked: b.enabled });
-    const save = async () => {
-      await put('/settings/backup', { enabled: on.checked, folder: folder.value.trim() });
-      if (on.checked) await post('/settings/backup/run');
+  function drawDaily({ backup: b }) {
+    const folder = b.folder || b.ownFolder;
+    const save = async (next) => {
+      try {
+        await put('/settings/backup', { enabled: b.enabled, folder: b.folder, ...next });
+        if (next.enabled ?? b.enabled) await post('/settings/backup/run');
+        toast(next.enabled === false ? 'Daily backup is off' : 'Saved, and backed up now');
+      } finally {
+        drawDaily(await api('/settings', { signal }));
+      }
     };
+    const on = h('input', { type: 'checkbox', role: 'switch', checked: b.enabled, onchange: action(() => save({ enabled: on.checked })) });
+    const status = !b.enabled ? 'Off. Nothing is saved by itself.' : b.error ? `The last backup failed. ${b.error}` : `${b.doneAt ? `Last backup ${ago(b.doneAt)}. ` : ''}The last ${b.keepDays} days are kept.`;
     daily.replaceChildren(
-      h('div', { class: 'actions' }, h('label', { class: 'switch' }, on, h('span', null, 'Back up every day by itself'))),
-      field('Also save in this folder', folder, 'Choose a Google Drive folder of the server computer, so the backup survives if that computer breaks. It needs Google Drive for desktop.'),
-      h('datalist', { id: 'cloud-folders' }, cloudFolders.map((c) => h('option', { value: c }))),
-      h('p', { class: b.error ? 'form-error' : 'quiet', role: 'status' }, b.error ? `The last backup failed. ${b.error}` : `${b.doneAt ? `Last backup ${ago(b.doneAt)}. ` : ''}The last ${b.keepDays} days are kept; older ones are deleted by themselves.`),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: action(async () => {
-        try {
-          await save();
-          toast(on.checked ? 'Saved, and backed up now' : 'Saved');
-        } finally {
-          const now = await api('/settings', { signal });
-          // Keep what was typed when the folder was refused.
-          if (now.backup.folder === folder.value.trim()) drawDaily(now);
-        }
-      }) }, 'Save daily backup')),
-      h('hr'));
+      h('div', { class: 'panel-head' }, h('h2', null, 'Daily backup'), h('label', { class: 'switch' }, on, h('span', null, b.enabled ? 'On' : 'Off'))),
+      h('div', { class: 'folder-box' }, h('div', null, h('span', { class: 'quiet' }, b.folder ? 'Backup folder' : 'Backup folder (default)'), h('code', null, folder)),
+        h('div', { class: 'actions' },
+          b.folder && h('button', { type: 'button', class: 'btn small', onclick: action(() => save({ folder: '' })) }, 'Use default'),
+          h('button', { type: 'button', class: 'btn small', onclick: action(async () => {
+            const picked = await pickFolder(folder);
+            if (picked) await save({ folder: picked });
+          }) }, 'Choose folder'))),
+      h('p', { class: b.enabled && b.error ? 'form-error' : 'quiet', role: 'status' }, status,
+        b.folder ? ' A copy also stays in the default folder.' : ' Choose a Google Drive folder to keep it safe if this computer breaks.'));
   }
   async function loadSettings() {
     const d = await api('/settings', { signal });
