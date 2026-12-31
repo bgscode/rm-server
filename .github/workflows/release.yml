@@ -38,12 +38,12 @@ jobs:
     timeout-minutes: 30
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ./.github/actions/libraries
         id: libs
         with: { prefix: tests- }
       - run: REPEAT=3 ./scripts/test.sh --workspace
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: ${{ !cancelled() && github.ref_type == 'branch' && steps.libs.outputs.hit != 'true' }}
         with:
           path: |
@@ -56,7 +56,7 @@ jobs:
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: ./scripts/signing-key.sh
       - uses: ./.github/actions/libraries
         id: libs
@@ -64,10 +64,10 @@ jobs:
         run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
       - if: env.FULL == 'true'
         run: rm -rf out && ./scripts/collect.sh out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: env.FULL == 'true'
         with: { name: windows, path: out/RM-Server-*, if-no-files-found: error, compression-level: 0 }
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: ${{ !cancelled() && github.ref_type == 'branch' && steps.libs.outputs.hit != 'true' }}
         with:
           path: |
@@ -82,10 +82,10 @@ jobs:
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: ./.github/actions/libraries
       - run: rm -rf target/release/bundle && ./scripts/build-old.sh --bundles nsis && cp target/release/bundle/nsis/*-setup.exe old.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with: { name: old-windows, path: old.exe, retention-days: 1, if-no-files-found: error, compression-level: 0 }
 
   windows-test:
@@ -93,10 +93,10 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with: { name: windows, path: out }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with: { name: old-windows }
       - name: Replace the previous app, then update by itself, on real Windows
         shell: pwsh
@@ -109,7 +109,7 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '11.0' # the same for every Mac build, so libraries are shared
       BUNDLE: target/universal-apple-darwin/release/bundle
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: ./scripts/signing-key.sh
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - uses: ./.github/actions/libraries
@@ -118,10 +118,10 @@ jobs:
         run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
       - if: env.FULL == 'true'
         run: rm -rf out && ./scripts/collect.sh out
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: env.FULL == 'true'
         with: { name: mac, path: out/RM-Server-*, if-no-files-found: error, compression-level: 0 }
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v5
         if: ${{ !cancelled() && github.ref_type == 'branch' && steps.libs.outputs.hit != 'true' }}
         with:
           path: |
@@ -136,13 +136,13 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - run: rustup target add aarch64-apple-darwin
       - uses: ./.github/actions/libraries
       - run: rm -rf target/*/release/bundle && ./scripts/build-old.sh --bundles app --target aarch64-apple-darwin
       # As one file, or the links and permissions inside the app get lost
       - run: tar -cf old.tar -C target/aarch64-apple-darwin/release/bundle/macos "RM Server.app"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with: { name: old-mac, path: old.tar, retention-days: 1, if-no-files-found: error }
 
   mac-test:
@@ -150,10 +150,10 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with: { name: mac, path: out }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with: { name: old-mac }
       - name: An old version must update itself to this one
         run: tar -xf old.tar && ./scripts/test-mac-update.sh "RM Server.app" out
@@ -167,8 +167,8 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
         with: { pattern: '{windows,mac}', path: out, merge-multiple: true }
       - name: Publish
         run: |

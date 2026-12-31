@@ -11,7 +11,7 @@ runs:
     - id: libs
       shell: bash
       run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
-    - uses: actions/cache/restore@v4
+    - uses: actions/cache/restore@v5
       id: cache
       with:
         path: |
