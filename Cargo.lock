@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "rm-core"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
  "axum",
  "bytes",
@@ -3362,9 +3362,8 @@ dependencies = [
 
 [[package]]
 name = "rm-server-app"
-version = "3.0.1"
+version = "3.0.2"
 dependencies = [
- "chrono",
  "rm-core",
  "serde",
  "serde_json",

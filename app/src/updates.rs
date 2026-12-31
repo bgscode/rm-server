@@ -1,6 +1,5 @@
-//! Checks hourly, downloads in the background, installs at a quiet moment.
+//! Checks every ten minutes, downloads in the background, installs when nothing is running.
 use crate::App;
-use chrono::Timelike;
 use rm_core::log;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -10,6 +9,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const HOUR: Duration = Duration::from_secs(3600);
+const CHECK_EVERY_MIN: u64 = 10;
 const MAX_ATTEMPTS: u64 = 3;
 
 #[derive(Default)]
@@ -43,50 +43,53 @@ impl Updates {
     }
 }
 
-/// Is this a good moment to restart the server for about a minute?
-///  - never while a query is running
-///  - at night (1 to 5), or after 10 quiet minutes, when nobody has the window open
-///  - after waiting a full day, at the first moment nothing is running
-pub fn good_moment(running: usize, idle_sec: Option<u64>, window_open: bool, waited: Duration, hour: u32) -> bool {
-    if running > 0 {
-        return false;
-    }
-    waited > 24 * HOUR || (!window_open && ((1..5).contains(&hour) || idle_sec.is_none_or(|s| s >= 600)))
+/// Is this a good moment to restart the server for a few seconds?
+/// Never while a query runs or SQL is unsaved. Otherwise in the first minute without requests,
+/// and on a server that is never quiet, after an hour.
+pub fn good_moment(running: usize, idle_sec: Option<u64>, unsaved: bool, waited: Duration) -> bool {
+    running == 0 && !unsaved && (waited > HOUR || idle_sec.is_none_or(|s| s >= 60))
 }
 
 fn attempt_file(app: &AppHandle) -> PathBuf {
     app.state::<App>().data.join("update-attempt.json")
 }
 
-fn attempt(app: &AppHandle) -> Option<(String, u64)> {
+fn attempt(app: &AppHandle) -> Option<(String, u64, Option<String>)> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(attempt_file(app)).ok()?).ok()?;
-    Some((v["version"].as_str()?.into(), v["count"].as_u64()?))
+    Some((v["version"].as_str()?.into(), v["count"].as_u64()?, v["page"].as_str().map(Into::into)))
 }
 
 fn attempts(app: &AppHandle, version: &str) -> u64 {
-    attempt(app).filter(|(v, _)| v == version).map_or(0, |(_, n)| n)
+    attempt(app).filter(|(v, ..)| v == version).map_or(0, |(_, n, _)| n)
 }
 
-/// After a restart: say whether the last install worked. True when this start is the result of an update.
-pub fn report(app: &AppHandle) -> bool {
-    let Some((version, count)) = attempt(app) else { return false };
+/// How this start came about
+pub enum Start {
+    Normal,
+    /// By an update; with the page that was open, if any
+    Updated(Option<String>),
+}
+
+/// After a restart: say whether the last install worked.
+pub fn report(app: &AppHandle) -> Start {
+    let Some((version, count, page)) = attempt(app) else { return Start::Normal };
     if version == rm_core::http::VERSION {
         let _ = std::fs::remove_file(attempt_file(app));
         log!("updated to {version}");
         crate::notify(app, "RM Server is updated", &format!("Version {version} is running."));
-        return true;
+        return Start::Updated(page);
     }
     log!("update to {version} did not finish (try {count} of {MAX_ATTEMPTS})");
     if count == MAX_ATTEMPTS {
         crate::notify(app, "RM Server could not update", &format!("Version {version} must be installed by hand on this computer."));
     }
-    false
+    Start::Normal
 }
 
 pub async fn run(app: AppHandle) {
     tokio::time::sleep(Duration::from_secs(30)).await;
     for minute in 0u64.. {
-        if minute % 60 == 0 {
+        if minute % CHECK_EVERY_MIN == 0 {
             check(&app).await;
         }
         install_if_quiet(&app).await;
@@ -148,8 +151,11 @@ async fn install_if_quiet(app: &AppHandle) {
         return;
     }
     let (running, idle) = state.activity().await;
-    let window = app.get_webview_window("main").is_some();
-    if good_moment(running, idle, window, since.elapsed(), chrono::Local::now().hour()) {
+    let unsaved = match app.get_webview_window("main") {
+        Some(win) => crate::unsaved(&win).await,
+        None => false,
+    };
+    if good_moment(running, idle, unsaved, since.elapsed()) {
         install(app).await;
     }
 }
@@ -166,7 +172,9 @@ pub async fn install(app: &AppHandle) {
     let count = attempts(app, &version) + 1;
     log!("installing {version} (try {count})");
     state.updates.set(app, State::Installing { version: version.clone() });
-    let _ = std::fs::write(attempt_file(app), json!({ "version": version, "count": count }).to_string());
+    // The new version opens the window again where it was.
+    let page = app.get_webview_window("main").and_then(|w| w.url().ok()).map(|u| u.fragment().unwrap_or("").trim_start_matches('/').to_string());
+    let _ = std::fs::write(attempt_file(app), json!({ "version": version, "count": count, "page": page }).to_string());
     crate::stop(app).await;
     // On Windows this ends the app: the installer replaces it and starts the new one.
     match update.install(&bytes) {
@@ -184,14 +192,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installs_only_at_a_quiet_moment() {
-        let soon = Duration::from_secs(60);
-        assert!(!good_moment(1, None, false, 48 * HOUR, 3), "a query is running");
-        assert!(good_moment(0, Some(5), false, soon, 3), "night");
-        assert!(!good_moment(0, Some(5), false, soon, 14), "busy afternoon");
-        assert!(good_moment(0, Some(600), false, soon, 14), "quiet afternoon");
-        assert!(good_moment(0, None, false, soon, 14), "never used");
-        assert!(!good_moment(0, None, true, soon, 3), "window open");
-        assert!(good_moment(0, Some(5), true, 25 * HOUR, 14), "waited a day");
+    fn installs_as_soon_as_nothing_is_running() {
+        let soon = Duration::from_secs(1);
+        assert!(good_moment(0, None, false, soon), "never used");
+        assert!(good_moment(0, Some(60), false, soon), "a quiet minute");
+        assert!(!good_moment(0, Some(5), false, soon), "requests are coming in");
+        assert!(good_moment(0, Some(5), false, 2 * HOUR), "never quiet, waited an hour");
+        assert!(!good_moment(1, None, false, 48 * HOUR), "a query is running");
+        assert!(!good_moment(0, None, true, 48 * HOUR), "unsaved SQL");
     }
 }

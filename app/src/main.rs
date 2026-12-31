@@ -215,8 +215,8 @@ async fn open_window(app: AppHandle, page: &str) {
     }
 }
 
-/// The page warns about unsaved SQL through "beforeunload"; ask it before closing.
-async fn close_window(win: WebviewWindow) {
+/// The page warns about unsaved SQL through "beforeunload"; ask it.
+pub async fn unsaved(win: &WebviewWindow) -> bool {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let tx = Mutex::new(Some(tx));
     let ask = "(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()";
@@ -225,8 +225,11 @@ async fn close_window(win: WebviewWindow) {
             let _ = tx.send(answer.trim() == "true");
         }
     });
-    let unsaved = sent.is_ok() && matches!(tokio::time::timeout(Duration::from_secs(2), rx).await, Ok(Ok(true)));
-    if !unsaved {
+    sent.is_ok() && matches!(tokio::time::timeout(Duration::from_secs(2), rx).await, Ok(Ok(true)))
+}
+
+async fn close_window(win: WebviewWindow) {
+    if !unsaved(&win).await {
         let _ = win.destroy();
         return;
     }
@@ -424,8 +427,10 @@ fn boot(app: &AppHandle, show: bool) {
     }
     spawn(async move {
         start(&handle).await;
-        if show && !updated {
-            open_window(handle.clone(), "").await;
+        match updated {
+            updates::Start::Updated(Some(page)) => open_window(handle.clone(), &page).await,
+            updates::Start::Normal if show => open_window(handle.clone(), "").await,
+            _ => {}
         }
         if !cfg!(debug_assertions) {
             spawn(updates::run(handle.clone()));
