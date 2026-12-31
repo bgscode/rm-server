@@ -1,0 +1,192 @@
+[
+  {
+    "id": "seed-matka-customer-info",
+    "name": "matka/customer-info",
+    "description": "Matka bill / customer info by bill number",
+    "method": "GET",
+    "enabled": true,
+    "sql": "SELECT\n  SLM_VNO AS INVOICE,\n  SLM_VDATE AS [DATE],\n  ACM.ACM_NAME AS CUSTOMER,\n  ACM_MOBILE AS MOBILE,\n  SUM(SLD_NETAMT + SLD_OTHERCHRG) AS SALEVALUE,\n  DATEPART(YYYY, SLM_VDATE) AS [YEAR]\nFROM ((((\n  SALEMAIN\n  INNER JOIN vwSaleDetailAll ON SLM_MKEY = SLD_SLM_MKEY)\n  INNER JOIN BARCODE ON SLD_BAR_CODE = BAR_CODE)\n  INNER JOIN ITEM ON BAR_ITM_CODE = ITM_CODE)\n  LEFT JOIN ACM ON SLM_ACM_CODE = ACM_CODE)\nWHERE 1 = 1\n  AND CONVERT(date, SLM_VDATE) = CONVERT(date, @today)\n  AND SUBSTRING(SLM_VTYPE, 1, 2) IN ('RI')\n  AND ITM_ITT_CODE IN ('0', '1', '4', '61000066', '2000064')\n  AND SLM_VNO LIKE @billPattern\n  AND DATEPART(YYYY, SLM_VDATE) = @year\n  AND SLM_CANCELLED <> 'Y'\nGROUP BY\n  SLM_VNO,\n  SLM_VDATE,\n  ACM.ACM_NAME,\n  ACM_MOBILE,\n  DATEPART(YYYY, SLM_VDATE)\nHAVING SUM(SLD_NETAMT + SLD_OTHERCHRG) >= @minAmount\nORDER BY SLM_VNO, SLM_VDATE, ACM.ACM_NAME, ACM_MOBILE, DATEPART(YYYY, SLM_VDATE)",
+    "params": [
+      {
+        "name": "store",
+        "type": "store",
+        "required": true,
+        "aliases": [
+          "storeId",
+          "store_id",
+          "connection"
+        ]
+      },
+      {
+        "name": "billPattern",
+        "type": "nvarchar",
+        "required": true,
+        "aliases": [
+          "billNo",
+          "bill_no",
+          "bill"
+        ],
+        "transform": "likeWrap"
+      },
+      {
+        "name": "today",
+        "type": "date",
+        "required": false,
+        "default": "__TODAY__",
+        "aliases": [
+          "date"
+        ]
+      },
+      {
+        "name": "year",
+        "type": "int",
+        "required": false,
+        "default": "__YEAR__"
+      },
+      {
+        "name": "minAmount",
+        "type": "decimal",
+        "required": false,
+        "default": "0"
+      }
+    ],
+    "createdAt": "2026-08-20T00:00:00.000Z",
+    "updatedAt": "2026-08-20T00:00:00.000Z"
+  },
+  {
+    "id": "seed-audit-item",
+    "name": "audit-item",
+    "description": "Item stock audit by item code or alt code",
+    "method": "GET",
+    "enabled": true,
+    "sql": "SELECT\n  ITM_CODE AS CODE,\n  ITM_NAME AS NAME,\n  SUM((CASE WHEN STK_VDATE < @openingDate THEN STK_QTY * (CASE WHEN STK_IO = 'I' THEN 1 ELSE -1 END) ELSE 0 END)) AS OPENING,\n  SUM((CASE WHEN STK_VDATE >= @openingDate AND STK_IO = 'I' THEN STK_QTY ELSE 0 END)) AS INSTOCK,\n  SUM((CASE WHEN STK_VDATE >= @openingDate AND STK_IO = 'O' THEN STK_QTY ELSE 0 END)) AS OUTSTOCK,\n  SUM((CASE WHEN STK_VDATE <= GETDATE() THEN STK_QTY * (CASE WHEN STK_IO = 'I' THEN 1 ELSE -1 END) ELSE 0 END)) AS BALANCE,\n  BAR_MRP AS MRP\nFROM (\n  ((BARCODE INNER JOIN STOCK ON STK_BAR_CODE = BAR_CODE)\n    INNER JOIN ITEM ON BAR_ITM_CODE = ITM_CODE)\n    INNER JOIN BILLEXP ON ITM_BXP_CODE = BXP_CODE)\n  LEFT JOIN WAREHOUSE ON STK_WRH_CODE = WRH_CODE\nWHERE 1 = 1\n  AND STK_FYR_CODE = @fyrCode\n  AND STK_CANCELLED = 'N'\n  AND STK_VDATE <= GETDATE()\n  AND ITM_ITT_CODE IN ('0', '1', '4', '61000066', '2000064')\n  AND (\n    ITM_CODE = @searchCode\n    OR EXISTS (\n      SELECT 1 FROM ITEMALT\n      WHERE ITMA_ITM_CODE = ITM_CODE AND ITMA_ALTCODE = @searchCode\n    )\n  )\n  AND WRH_NAME = 'STORE'\nGROUP BY ITM_CODE, ITM_NAME, BAR_MRP\nHAVING SUM((CASE WHEN STK_VDATE <= GETDATE() THEN STK_QTY * (CASE WHEN STK_IO = 'I' THEN 1 ELSE -1 END) ELSE 0 END)) <> 0\nORDER BY ITM_CODE, ITM_NAME, BAR_MRP",
+    "params": [
+      {
+        "name": "store",
+        "type": "store",
+        "required": true,
+        "aliases": [
+          "storeId",
+          "store_id",
+          "connection"
+        ]
+      },
+      {
+        "name": "searchCode",
+        "type": "string",
+        "size": 50,
+        "required": true,
+        "aliases": [
+          "code",
+          "itemCode",
+          "item_code",
+          "barcode",
+          "barCode",
+          "bar_code"
+        ]
+      },
+      {
+        "name": "openingDate",
+        "type": "date",
+        "required": false,
+        "default": "2026-04-01"
+      },
+      {
+        "name": "fyrCode",
+        "type": "string",
+        "size": 10,
+        "required": false,
+        "default": "26",
+        "aliases": [
+          "fyr"
+        ]
+      }
+    ],
+    "createdAt": "2026-08-20T00:00:00.000Z",
+    "updatedAt": "2026-08-20T00:00:00.000Z"
+  },
+  {
+    "id": "seed-brand-items",
+    "name": "brand-items",
+    "description": "Brand-wise disabled / listed items",
+    "method": "GET",
+    "enabled": true,
+    "sql": "SELECT\n  I.ITM_CODE,\n  I.ITM_NAME,\n  ID.ITMD_PURCHASE,\n  ID.ITMD_REMARKS,\n  B.BRN_NAME,\n  IA2.IA2_NAME AS BRAND\nFROM ITEM I\nJOIN ITEMATTRIB2 IA2\n  ON I.ITM_IA2_CODE = IA2.IA2_CODE\nJOIN ITEMDISABLE ID\n  ON ID.ITMD_ITM_CODE = I.ITM_CODE\nJOIN BRANCH B\n  ON ID.ITMD_BRN_CODE = B.BRN_CODE\nWHERE IA2.IA2_NAME = @brandName\nORDER BY I.ITM_CODE, I.ITM_NAME",
+    "params": [
+      {
+        "name": "store",
+        "type": "store",
+        "required": true,
+        "aliases": [
+          "storeId",
+          "store_id",
+          "connection"
+        ]
+      },
+      {
+        "name": "brandName",
+        "type": "string",
+        "size": 50,
+        "required": true,
+        "aliases": [
+          "brand",
+          "brand_name"
+        ]
+      }
+    ],
+    "createdAt": "2026-08-20T00:00:00.000Z",
+    "updatedAt": "2026-08-20T00:00:00.000Z"
+  },
+  {
+    "id": "seed-sale-bill",
+    "name": "sale-bill",
+    "description": "Sale bill by invoice + date range (SI/RI/RH/RT/RM/SX/SR/RC)",
+    "method": "GET",
+    "enabled": true,
+    "sql": "SELECT\n  SLM_VNO AS invoice,\n  SLM_VDATE AS [Date],\n  ACM.ACM_NAME AS Name,\n  ACM_MOBILE AS Mobile,\n  SUM(SLD_QTY) AS Qty,\n  SUM(SLD_NETAMT + SLD_OTHERCHRG) AS Netvalue\nFROM ((((\n  SALEMAIN\n  INNER JOIN vwSaleDetailAll ON SLM_MKEY = SLD_SLM_MKEY)\n  INNER JOIN BARCODE ON SLD_BAR_CODE = BAR_CODE)\n  INNER JOIN ITEM ON BAR_ITM_CODE = ITM_CODE)\n  LEFT JOIN ACM ON SLM_ACM_CODE = ACM_CODE)\nWHERE 1 = 1\n  AND SLM_VDATE BETWEEN @fromDate AND @toDate\n  AND SUBSTRING(SLM_VTYPE, 1, 2) IN ('SI', 'RI', 'RH', 'RT', 'RM', 'SX', 'SR', 'RC')\n  AND ITM_ITT_CODE IN ('0', '1', '4', '61000066', '2000064')\n  AND SLM_VNO = @billNo\n  AND SLM_CANCELLED <> 'Y'\nGROUP BY SLM_VNO, SLM_VDATE, ACM.ACM_NAME, ACM_MOBILE\nORDER BY SLM_VNO, SLM_VDATE, ACM.ACM_NAME, ACM_MOBILE",
+    "params": [
+      {
+        "name": "store",
+        "type": "store",
+        "required": true,
+        "aliases": [
+          "storeId",
+          "store_id",
+          "connection"
+        ]
+      },
+      {
+        "name": "billNo",
+        "type": "nvarchar",
+        "required": true,
+        "aliases": [
+          "invoice",
+          "bill",
+          "vno"
+        ]
+      },
+      {
+        "name": "fromDate",
+        "type": "date",
+        "required": false,
+        "default": "__TODAY__",
+        "aliases": [
+          "from",
+          "startDate"
+        ]
+      },
+      {
+        "name": "toDate",
+        "type": "date",
+        "required": false,
+        "default": "__TODAY__",
+        "aliases": [
+          "to",
+          "endDate"
+        ]
+      }
+    ],
+    "createdAt": "2026-08-20T11:15:43.890Z",
+    "updatedAt": "2026-08-20T11:19:32.511Z"
+  }
+]

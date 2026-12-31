@@ -1,0 +1,79 @@
+name: Release
+
+# Runs when a version tag is pushed (npm run release), or by hand from the Actions tab.
+# By hand it only builds and tests; nothing is published.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm run dist:win
+      - name: Install it, then update over it, on real Windows
+        shell: pwsh
+        run: ./scripts/test-installer.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/RM-Server-Setup-*.exe
+            dist/RM-Server-Setup-*.exe.blockmap
+            dist/latest.yml
+          if-no-files-found: error
+
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:mac
+      - name: An old version must update itself to this one
+        run: ./scripts/test-mac-update.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: |
+            dist/RM-Server-*.dmg
+            dist/RM-Server-*.zip
+            dist/update-mac.json
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, mac]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      # RELEASE_TOKEN is only needed when the code lives in a different repo than the installers.
+      GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Publish
+        run: |
+          version=$(node -p "require('./package.json').version")
+          repo=$(node -p "require('./package.json').updates.repo")
+          test "v$version" = "$GITHUB_REF_NAME" || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+          # Draft first, so PCs never see a half-uploaded release.
+          gh release create "v$version" out/* --repo "$repo" --draft --title "RM Server $version" --notes "Windows: RM-Server-Setup-$version.exe. Mac: arm64 for M1 and newer, x64 for Intel."
+          gh release edit "v$version" --repo "$repo" --draft=false --latest

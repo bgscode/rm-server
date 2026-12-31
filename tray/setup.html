@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'" />
+  <title>Set up RM Server</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; padding: 28px 32px; background: #fff; color: #15221c; font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    p { margin: 0 0 18px; color: #5a6a62; }
+    label { display: block; margin-bottom: 14px; font-weight: 600; }
+    small { display: block; color: #5a6a62; font-weight: 400; }
+    input { width: 100%; min-height: 38px; margin-top: 5px; padding: 6px 10px; border: 1px solid #8b9a92; border-radius: 6px; font: inherit; font-weight: 400; }
+    :focus-visible { outline: 2px solid #0f6b50; outline-offset: 2px; }
+    .row { display: flex; gap: 10px; }
+    button { min-height: 38px; padding: 0 16px; border: 1px solid #8b9a92; border-radius: 6px; background: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+    button.primary { border-color: #0f6b50; background: #0f6b50; color: #fff; }
+    #error { min-height: 21px; margin: 0 0 10px; color: #a82436; font-weight: 600; }
+  </style>
+</head>
+<body>
+  <h1>Set up RM Server</h1>
+  <p>You do this once on this computer. Updates keep these settings.</p>
+  <form id="form">
+    <label>API key<small>Your apps send this key, and you sign in with it. Use the same key your apps already have.</small>
+      <input name="apiKey" required autocomplete="off" /></label>
+    <label>Yonolight key<input name="yonolightKey" type="password" required autocomplete="off" /></label>
+    <label>Yonolight address<input name="yonolightUrl" required /></label>
+    <label>Port<input name="port" type="number" min="1" max="65535" required /></label>
+    <div id="error" role="alert"></div>
+    <div class="row">
+      <button class="primary" type="submit">Save and start</button>
+      <button type="button" id="pick">Use a settings file (.env)</button>
+      <button type="button" id="generate">New API key</button>
+    </div>
+  </form>
+  <script src="setup.js"></script>
+</body>
+</html>

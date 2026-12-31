@@ -1,0 +1,94 @@
+{
+  "name": "rm-server",
+  "version": "2.1.0",
+  "description": "Always-on tray app with dynamic SQL API manager",
+  "main": "tray/main.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/*.test.js",
+    "tray": "electron .",
+    "dist:win": "node scripts/build-win.js",
+    "dist:mac": "electron-builder --mac dmg zip --arm64 --x64 --publish never && node scripts/mac-manifest.js",
+    "dist:all": "npm run dist:mac && npm run dist:win",
+    "release": "npm version patch -m \"Release %s\" && git push --follow-tags"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "electron-updater": "^6.8.11",
+    "express": "^4.21.2",
+    "mssql": "^11.0.1"
+  },
+  "devDependencies": {
+    "electron": "^34.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.rm.server",
+    "productName": "RM Server",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "tray/**/*",
+      "src/**/*",
+      "data/apis.seed.json",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "data/apis.seed.json",
+        "to": "data/apis.seed.json"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png",
+      "executableName": "RM Server",
+      "requestedExecutionLevel": "asInvoker"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "RM Server",
+      "runAfterFinish": true,
+      "deleteAppDataOnUninstall": false,
+      "warningsAsErrors": false,
+      "include": "build/installer.nsh",
+      "artifactName": "RM-Server-Setup-${version}.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.utilities",
+      "extendInfo": {
+        "LSUIElement": true
+      },
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "artifactName": "RM-Server-${version}-${arch}.${ext}"
+    },
+    "dmg": {
+      "title": "RM Server"
+    },
+    "afterPack": "scripts/sign-mac.js"
+  },
+  "updates": {
+    "repo": "bgscode/rm-server"
+  }
+}

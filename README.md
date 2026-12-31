@@ -2,7 +2,7 @@
 
 RM Server aapki SQL query ko web API bana deta hai. Koi bhi app ek link kholkar kisi bhi store ke database se data le sakti hai. Har request ka record rehta hai, isliye kuch fail ho to wajah turant dikhti hai.
 
-**Download:** [naya Windows installer](https://github.com/bgscode/rm-server/releases/latest)
+**Download:** [Windows aur Mac ke naye installer](https://github.com/bgscode/rm-server/releases/latest)
 
 - [Install karna](#install-karna)
 - [Pehli baar setup](#pehli-baar-setup)
@@ -19,6 +19,8 @@ RM Server aapki SQL query ko web API bana deta hai. Koi bhi app ek link kholkar 
 
 ## Install karna
 
+### Windows
+
 Windows 10 ya 11 (64-bit) chahiye.
 
 1. [Releases](https://github.com/bgscode/rm-server/releases/latest) kholein aur `RM-Server-Setup-….exe` download karein.
@@ -26,6 +28,14 @@ Windows 10 ya 11 (64-bit) chahiye.
 3. Install poora karein. App khud chalu ho jayegi aur ghadi ke paas (tray mein) icon dikhega.
 
 **Purana version laga hai?** Use uninstall na karein, naya installer usi ke upar chala dein. APIs aur keys bani rehti hain.
+
+### Mac
+
+1. `RM-Server-…-arm64.dmg` (M1 ya naya) ya `RM-Server-…-x64.dmg` (Intel) download karein.
+2. File kholkar **RM Server** ko **Applications** mein daalein aur kholein.
+3. Mac rok de to **System Settings**, phir **Privacy & Security** mein neeche **Open Anyway** dabayein.
+
+App **Applications** folder mein honi chahiye, warna auto-update nahi chalta. Update ke baad Mac kabhi network ya app badalne ki ijazat dobara maange to **Allow** dabayein.
 
 ## Pehli baar setup
 
@@ -170,7 +180,7 @@ Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **
 
 ## Update
 
-Version 2.1.0 ke baad haath se update nahi karna padta. App start hone par aur har ghante naya version dekhti hai, aur khud download karti hai. Install tab hota hai jab koi query na chal rahi ho: raat 1 se 5 ke beech, ya 10 minute tak koi request na aaye. Tab server kareeb 1 minute band rehta hai.
+Version 2.1.0 ke baad Windows aur Mac dono par haath se update nahi karna padta. App start hone par aur har ghante naya version dekhti hai, aur khud download karti hai. Install tab hota hai jab koi query na chal rahi ho: raat 1 se 5 ke beech, ya 10 minute tak koi request na aaye. Tab server kareeb 1 minute band rehta hai.
 
 Turant karna ho to tray icon par right click karke **Check for updates** dabayein. Download poora hone par wahin **Install version … now** aa jata hai.
 
@@ -184,7 +194,7 @@ Turant karna ho to tray icon par right click karke **Check for updates** dabayei
 
 ## Settings
 
-Sab kuch `%APPDATA%\RM Server` folder mein rehta hai. Update ise nahi chhedta.
+Sab kuch `%APPDATA%\RM Server` folder mein rehta hai (Mac par `~/Library/Application Support/RM Server`). Update ise nahi chhedta.
 
 | File | Kya hai |
 |---|---|
@@ -216,19 +226,18 @@ Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke ap
 
 ## Naya version nikalna
 
-Ye sirf uske liye hai jiske paas app ka code hai. Code is repo mein nahi hai, yahan sirf installer aata hai.
-
-Pehli baar: `npm install` aur `gh auth login`.
-
-Har update par code wale folder mein:
+Code badal kar commit karne ke baad code wale folder mein ek command chalayein:
 
 ```
-npm version patch --no-git-tag-version
 npm run release
 ```
 
-Script tests chalati hai, installer banati hai, check karti hai ki koi key andar na ho, aur Releases par daal deti hai. Uske baad sab PC khud update ho jate hain.
+Ye version number badhakar GitHub par bhejta hai. Baaki kaam GitHub khud karta hai:
 
-Pehle ek PC par dekhna ho to `npm run release -- --draft` chalayein. Draft sirf aapko GitHub par dikhta hai. Uska installer ek PC par chalayein, sahi lage to GitHub par **Publish release** dabayein.
+1. Windows aur Mac ke installer banata hai.
+2. Asli Windows aur Mac computer par update karke dekhta hai ki app chalti hai aur keys bachi rehti hain.
+3. Sab sahi ho to [Releases](https://github.com/bgscode/rm-server/releases) par daal deta hai. Kuch fail ho to kuch publish nahi hota.
+
+Kaam **Actions** tab mein dikhta hai. Publish hone ke baad sab computer khud update ho jate hain.
 
 Version kharab nikle to purana code naye, bade version number se dobara release karein.
