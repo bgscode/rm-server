@@ -173,7 +173,7 @@ API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka re
 | **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores |
 | **APIs** | API banana, badalna, test karna, purana version wapas lana |
 | **Requests** | Pichhle 14 din ki har request. Filter, search aur CSV download |
-| **Stores** | Kaun sa store connect hai. **Test** se turant check karein |
+| **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. **Check** se turant dekhein. Purane saal ke database **Past years** mein hain |
 | **System** | Backup, restore, limits aur server ka address |
 
 Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **Open logs folder** aur update ki jaankari hai. Koi store baar baar connect na ho to PC par notification aata hai.
@@ -220,7 +220,7 @@ Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke ap
 
 **Server chalu nahi ho raha.** Tray icon par right click karke **Show recent logs** dekhein. `EADDRINUSE` likha ho to port 5000 koi aur program use kar raha hai: `.env` mein `PORT` badlein.
 
-**Ek hi store fail ho raha hai.** **Stores** page par us store ka **Test** dabayein. Store wapas aane par connection khud ban jata hai, restart nahi karna padta.
+**Ek hi store fail ho raha hai.** **Stores** page par us store ka **Check again** dabayein. Store wapas aane par connection khud ban jata hai, restart nahi karna padta.
 
 **API key bhool gaye.** Server PC par `%APPDATA%\RM Server\.env` mein `RM_API_KEY` dekhein.
 

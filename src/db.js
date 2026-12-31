@@ -487,6 +487,7 @@ function storeHealth(connectionId) {
     fails: row?.fails || 0,
     retryAt: row?.pausedUntil || null,
     error: row?.error?.message || null,
+    auth: row?.error?.auth || false,
     active: gate?.active || 0,
     waiting: gate?.waiting || 0,
   };

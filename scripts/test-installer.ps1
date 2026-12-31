@@ -28,8 +28,12 @@ function Install($arguments) {
   if ($p.ExitCode -ne 0) { throw "Installer exit code $($p.ExitCode)" }
 }
 
-# 1. Fresh silent install
-Install '/S'
+# 1. Fresh silent install. More than once, as on a new PC each time: 2.1.0 crashed here in 5 of 8 tries.
+foreach ($i in 1..6) {
+  Remove-Item 'HKCU:\Software\724f1d80-0d28-513e-945c-287a10115c1b' -Recurse -Force -ErrorAction SilentlyContinue
+  Install '/S'
+}
+Write-Host '::notice::6 fresh installs without a crash'
 if (-not (Test-Path "$app/RM Server.exe")) { throw "App not found in $app" }
 if (Test-Path "$app/resources/.env") { throw 'Keys are inside the installed app' }
 

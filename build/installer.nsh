@@ -27,6 +27,18 @@
   ${EndIf}
 !macroend
 
+; On a PC without RM Server, electron-builder asks Windows for the programs folder and then reads
+; far past the end of the answer, which crashes the installer more often than not.
+; It skips that when the folder is already known, so name it first.
+!macro preInit
+  SetRegView 64
+  ReadRegStr $0 HKLM "Software\${APP_GUID}" InstallLocation
+  ReadRegStr $1 HKCU "Software\${APP_GUID}" InstallLocation
+  ${If} "$0$1" == ""
+    WriteRegStr HKCU "Software\${APP_GUID}" InstallLocation "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+  ${EndIf}
+!macroend
+
 !macro customInit
   !insertmacro KeepSettings
   !insertmacro StopRmServer
