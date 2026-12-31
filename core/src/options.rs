@@ -1,5 +1,6 @@
 //! Choices made in the admin screens, kept in options.json: the admin password, app keys, store checks, alerts, backup.
 //! Passwords and app keys are kept as hashes. Bot tokens and mail passwords have to stay readable, so the file is private.
+use crate::auth::{same_name, ADMIN};
 use crate::connections::now_ms;
 use crate::errors::ApiError;
 use crate::log;
@@ -30,6 +31,22 @@ pub struct AppKey {
 impl AppKey {
     pub fn public(&self) -> Value {
         json!({ "id": self.id, "name": self.name, "tail": self.tail, "enabled": self.enabled, "apis": self.apis, "createdAt": self.created_at })
+    }
+}
+
+/// Someone who signs in with their own name and password.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct User {
+    pub id: String,
+    pub name: String,
+    pub hash: String,
+    pub created_at: u64,
+}
+
+impl User {
+    pub fn public(&self) -> Value {
+        json!({ "id": self.id, "name": self.name, "createdAt": self.created_at })
     }
 }
 
@@ -165,6 +182,8 @@ impl Default for Backup {
 pub struct Data {
     /// None: the main API key signs in, as in earlier versions
     pub admin_password: Option<String>,
+    /// People besides the admin
+    pub users: Vec<User>,
     pub keys: Vec<AppKey>,
     pub checks: Checks,
     pub alerts: Alerts,
@@ -186,12 +205,27 @@ fn new_secret() -> (String, String, String) {
     (hash_key(&key), key[key.len() - 4..].to_string(), key)
 }
 
+fn no_user() -> ApiError {
+    ApiError::not_found("This person is no longer in the list")
+}
+
 fn key_name(name: &str) -> Result<String, ApiError> {
     let name = name.trim();
     if name.is_empty() || name.chars().count() > 60 {
         return Err(ApiError::invalid("Give the key a name of up to 60 letters, such as the app that will use it"));
     }
     Ok(name.into())
+}
+
+fn user_name(name: &str) -> Result<String, ApiError> {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 40 {
+        return Err(ApiError::invalid("Give a name of up to 40 letters"));
+    }
+    if same_name(&name, ADMIN) {
+        return Err(ApiError::invalid("This name is taken by the admin password. Choose another one"));
+    }
+    Ok(name)
 }
 
 impl Options {
@@ -285,6 +319,33 @@ impl Options {
         })
     }
 
+    pub fn add_user(&self, name: &str, hash: String) -> Result<User, ApiError> {
+        self.change(|d| {
+            let name = user_name(name)?;
+            if d.users.iter().any(|u| same_name(&u.name, &name)) {
+                return Err(ApiError::conflict(format!("There is already someone named {name}")));
+            }
+            let user = User { id: uuid::Uuid::new_v4().simple().to_string(), name, hash, created_at: now_ms() };
+            d.users.push(user.clone());
+            Ok(user)
+        })
+    }
+
+    pub fn set_user_password(&self, id: &str, hash: String) -> Result<(), ApiError> {
+        self.change(|d| {
+            d.users.iter_mut().find(|u| u.id == id).ok_or_else(no_user)?.hash = hash;
+            Ok(())
+        })
+    }
+
+    pub fn remove_user(&self, id: &str) -> Result<(), ApiError> {
+        self.change(|d| {
+            let before = d.users.len();
+            d.users.retain(|u| u.id != id);
+            if d.users.len() == before { Err(no_user()) } else { Ok(()) }
+        })
+    }
+
     /// Keys from a backup that are not here. Those that are here stay as they are.
     pub fn import_keys(&self, list: &Value) -> Result<usize, ApiError> {
         let sent: Vec<AppKey> = list.as_array().into_iter().flatten().filter_map(|k| serde_json::from_value(k.clone()).ok()).collect();
@@ -330,6 +391,22 @@ mod tests {
         o.remove_key(&key.id).unwrap();
         assert!(o.find_key(&newer).is_none() && o.remove_key(&key.id).is_err());
         assert_eq!((o.import_keys(&copy).unwrap(), o.find_key(&newer).is_some()), (1, true));
+    }
+
+    #[test]
+    fn people_have_different_names_and_can_be_removed() {
+        let file = file();
+        let o = Options::open(file.clone());
+        let asha = o.add_user(" Asha  Rao ", "h1".into()).unwrap();
+        assert_eq!(asha.name, "Asha Rao");
+        for bad in ["asha rao", "ADMIN", " ", &"x".repeat(41)] {
+            assert!(o.add_user(bad, "h".into()).is_err());
+        }
+        o.set_user_password(&asha.id, "h2".into()).unwrap();
+        assert_eq!(Options::open(file).get().users[0].hash, "h2");
+        assert!(!asha.public().to_string().contains("h1"));
+        o.remove_user(&asha.id).unwrap();
+        assert!(o.get().users.is_empty() && o.remove_user(&asha.id).is_err());
     }
 
     #[test]

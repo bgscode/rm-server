@@ -17,7 +17,7 @@ export default async function overview(view, { signal, go }) {
     h('div', null, h('button', { type: 'button', class: 'btn small', onclick: () => go('keys') }, 'Set password')));
   const problem = h('p', { class: 'form-error', role: 'alert', hidden: true });
   view.append(
-    pageTop(pageHead('Overview', segmented([[1, 'Last hour'], [6, '6 hours'], [24, '24 hours']], hours, (v) => { hours = v; load().catch(fail); }, 'Time range'))),
+    pageTop(pageHead('Overview', segmented([[1, 'Last hour'], [6, '6 hours'], [24, '24 hours'], [168, '7 days']], hours, (v) => { hours = v; load().catch(fail); }, 'Time range'))),
     problem, password, board, attention, roll, charts, table);
   const fail = (err) => { problem.textContent = err.message; problem.hidden = false; };
 
@@ -90,8 +90,8 @@ export default async function overview(view, { signal, go }) {
 
     if (!charts.querySelector('details[open]')) {
       paint(charts, d.series, () => [
-        h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Requests over time')), volumeChart(d.series), seriesTable(d.series)),
-        h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Response time'), h('p', { class: 'quiet' }, '95% finished within this')), speedChart(d.series)),
+        h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Requests over time')), volumeChart(d.series, d.stepMs), seriesTable(d.series, d.stepMs)),
+        h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Response time'), h('p', { class: 'quiet' }, '95% finished within this')), speedChart(d.series, d.stepMs)),
       ]);
     }
 

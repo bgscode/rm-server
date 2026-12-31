@@ -80,9 +80,9 @@ export default async function system(view, { signal, guard }) {
   }
   async function loadHistory() {
     const { data } = await api('/history', { signal });
-    history.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Changed and deleted APIs'), h('p', { class: 'quiet' }, 'Old versions stay here, so a mistake can be undone.')), data.length
+    history.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Changed and deleted APIs'), h('p', { class: 'quiet' }, 'The last 3 old versions of each API stay here, so a mistake can be undone.')), data.length
       ? h('div', { class: 'scroll short' }, h('table', null, h('tbody', null, data.map((v) => h('tr', null,
-        h('td', null, h('strong', null, v.api.name)), h('td', null, h('span', { class: `tag ${v.action === 'deleted' ? 'gone' : ''}` }, v.action === 'deleted' ? 'Deleted' : 'Changed')), h('td', { class: 'quiet' }, dateTime(v.at)),
+        h('td', null, h('strong', null, v.api.name)), h('td', null, h('span', { class: `tag ${v.action === 'deleted' ? 'gone' : ''}` }, v.action === 'deleted' ? 'Deleted' : 'Changed')), h('td', { class: 'quiet' }, dateTime(v.at)), h('td', null, v.by || ''),
         h('td', { class: 'n' }, h('button', { class: 'btn small', onclick: action(async () => {
           if (!(await confirmBox(`Bring back this version of ${v.api.name}?`, 'It goes live straight away. The current version stays in this list.', 'Bring back', false))) return;
           await post(`/history/${v.id}/restore`);

@@ -2,6 +2,7 @@
 //!  - the last N requests in memory, for the live view
 //!  - every request in data/logs/requests-YYYY-MM-DD.jsonl, for older days
 //!  - per-minute totals and 5-minute API/store totals for the last 24 hours
+//!  - totals of every 3 hours for the last 7 days
 use crate::connections::now_ms;
 use crate::errors::Trace;
 use crate::log;
@@ -16,6 +17,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const MIN: u64 = 60_000;
 const SLOT: u64 = 5 * MIN;
 const DAY: u64 = 24 * 60 * MIN;
+/// One bar of the 7-day graph, and how many there are
+const PART: u64 = 3 * 60 * MIN;
+const PARTS: u64 = 7 * DAY / PART;
 const EDGES: [u64; 14] = [10, 25, 50, 100, 200, 400, 800, 1500, 3000, 6000, 12000, 30000, 60000, 120000];
 
 /// One request, as written to the log.
@@ -155,11 +159,29 @@ fn names(r: &Record) -> [Option<&String>; 2] {
     [r.api.as_ref(), r.store.as_ref()]
 }
 
+/// Remember this as the last request of an API or store, unless a later one is known.
+fn note_last(last: &mut Map<String, Value>, r: &Record) {
+    let newer = |seen: Option<&Value>| seen.and_then(Value::as_u64).is_none_or(|t| r.t >= t);
+    if newer(last.get("at")) {
+        last.insert("at".into(), json!(r.t));
+    }
+    match r.outcome() {
+        "failed" if newer(last.get("error").map(|e| &e["t"])) => {
+            last.insert("error".into(), json!({ "t": r.t, "id": r.id, "code": r.code, "message": r.message }));
+        }
+        "ok" | "empty" if newer(last.get("okAt")) => {
+            last.insert("okAt".into(), json!(r.t));
+        }
+        _ => {}
+    }
+}
+
 #[derive(Default)]
 struct State {
     recent: VecDeque<Arc<Record>>,
     minutes: BTreeMap<u64, Tally>,
     slots: BTreeMap<u64, PerName<Tally>>,
+    week: BTreeMap<u64, (Tally, PerName<Tally>)>,
     last: PerName<Map<String, Value>>,
     unsaved: Vec<Arc<Record>>,
 }
@@ -168,6 +190,10 @@ pub struct Metrics {
     pub dir: PathBuf,
     memory: usize,
     keep_days: u64,
+    /// Requests before this were not read when the server started; `load_week` reads them.
+    opened_from: u64,
+    /// Local time minus UTC, so that the parts of the week start at midnight
+    offset_ms: i64,
     state: Mutex<State>,
 }
 
@@ -198,11 +224,12 @@ impl Filter {
 }
 
 impl Metrics {
-    /// Loads the last 24 hours, so the dashboard survives a restart.
+    /// Loads the last 24 hours, so the dashboard survives a restart. `load_week` brings the rest.
     pub fn open(dir: PathBuf, memory: u64, keep_days: u64) -> Metrics {
         let _ = std::fs::create_dir_all(&dir);
-        let m = Metrics { dir, memory: memory as usize, keep_days, state: Mutex::default() };
         let since = now_ms() - DAY;
+        let offset_ms = Local::now().offset().local_minus_utc() as i64 * 1000;
+        let m = Metrics { dir, memory: memory as usize, keep_days, opened_from: since, offset_ms, state: Mutex::default() };
         for day in [local_day(since), local_day(now_ms())] {
             m.read_day(&day, |r| {
                 if r.t >= since {
@@ -215,6 +242,44 @@ impl Metrics {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// When the 3 hours around this moment began
+    fn part(&self, t: u64) -> u64 {
+        let local = t as i64 + self.offset_ms;
+        (local - local.rem_euclid(PART as i64) - self.offset_ms) as u64
+    }
+
+    fn week_start(&self) -> u64 {
+        self.part(now_ms()) - (PARTS - 1) * PART
+    }
+
+    /// The days before the last 24 hours. Busy servers have large files, so this runs after the server has started. Call it once.
+    pub fn load_week(&self) {
+        let from = self.week_start();
+        let mut days: Vec<String> = (0..=7).map(|d| local_day((from + d * DAY).min(self.opened_from))).collect();
+        days.dedup();
+        for day in days {
+            self.read_day(&day, |r| {
+                if r.t >= from && r.t < self.opened_from {
+                    self.add_to_week(&mut self.lock(), &r);
+                }
+            });
+        }
+    }
+
+    fn add_to_week(&self, s: &mut State, r: &Record) {
+        let part = self.part(r.t);
+        if !s.week.contains_key(&part) {
+            s.week = s.week.split_off(&self.week_start());
+        }
+        let (all, by_name) = s.week.entry(part).or_default();
+        all.add(r);
+        for (dim, name) in names(r).into_iter().enumerate() {
+            let Some(name) = name else { continue };
+            by_name[dim].entry(name.clone()).or_default().add(r);
+            note_last(s.last[dim].entry(name.clone()).or_default(), r);
+        }
     }
 
     fn ingest(&self, s: &mut State, r: &Arc<Record>) {
@@ -233,14 +298,8 @@ impl Metrics {
         for (dim, name) in names(r).into_iter().enumerate() {
             let Some(name) = name else { continue };
             slot[dim].entry(name.clone()).or_default().add(r);
-            let last = s.last[dim].entry(name.clone()).or_default();
-            last.insert("at".into(), json!(r.t));
-            match r.outcome() {
-                "failed" => last.insert("error".into(), json!({ "t": r.t, "id": r.id, "code": r.code, "message": r.message })),
-                "rejected" => None,
-                _ => last.insert("okAt".into(), json!(r.t)),
-            };
         }
+        self.add_to_week(s, r);
     }
 
     pub fn record(&self, r: Record) {
@@ -299,18 +358,26 @@ impl Metrics {
     }
 
     fn read_day(&self, day: &str, mut each: impl FnMut(Record)) {
+        self.read_while(day, |r| {
+            each(r);
+            true
+        })
+    }
+
+    /// Until `each` says false
+    fn read_while(&self, day: &str, mut each: impl FnMut(Record) -> bool) {
         let Ok(file) = std::fs::File::open(self.dir.join(format!("requests-{day}.jsonl"))) else { return };
         for line in std::io::BufReader::new(file).split(b'\n').map_while(Result::ok) {
             // A line can be half written after a power cut.
-            if let Ok(r) = serde_json::from_slice(&line) {
-                each(r);
+            if serde_json::from_slice(&line).is_ok_and(|r| !each(r)) {
+                return;
             }
         }
     }
 
-    fn dimension(s: &State, dim: usize, since: u64) -> Vec<Map<String, Value>> {
+    fn dimension<'a>(s: &'a State, dim: usize, totals: impl Iterator<Item = &'a PerName<Tally>>) -> Vec<Map<String, Value>> {
         let mut sums: BTreeMap<&String, Tally> = BTreeMap::new();
-        for (_, slot) in s.slots.iter().filter(|(t, _)| **t + SLOT > since) {
+        for slot in totals {
             for (name, tally) in &slot[dim] {
                 sums.entry(name).or_default().merge(tally);
             }
@@ -325,8 +392,13 @@ impl Metrics {
             .collect()
     }
 
+    fn slots_since(s: &State, since: u64) -> impl Iterator<Item = &PerName<Tally>> {
+        s.slots.iter().filter(move |(t, _)| **t + SLOT > since).map(|(_, slot)| slot)
+    }
+
     pub fn stores(&self) -> HashMap<String, Value> {
-        Self::dimension(&self.lock(), 1, now_ms() - DAY)
+        let (s, since) = (self.lock(), now_ms() - DAY);
+        Self::dimension(&s, 1, Self::slots_since(&s, since))
             .into_iter()
             .map(|r| (r["name"].as_str().unwrap_or("").to_string(), Value::Object(r)))
             .collect()
@@ -350,18 +422,25 @@ impl Metrics {
         let step = match hours {
             0..=1 => MIN,
             2..=6 => 5 * MIN,
-            _ => 15 * MIN,
+            7..=24 => 15 * MIN,
+            _ => PART,
         };
-        let end = now_ms() / step * step;
+        let week = step == PART;
+        let end = if week { self.part(now_ms()) } else { now_ms() / step * step };
         let start = end - hours * 60 * MIN + step;
         let s = self.lock();
         let mut points: BTreeMap<u64, Tally> = (0..hours * 60 * MIN / step).map(|i| (start + i * step, Tally::default())).collect();
         let mut totals = Tally::default();
-        for (t, tally) in &s.minutes {
-            if let Some(p) = points.get_mut(&(t / step * step)) {
+        let mut add = |t: u64, tally: &Tally| {
+            if let Some(p) = points.get_mut(&t) {
                 p.merge(tally);
                 totals.merge(tally);
             }
+        };
+        if week {
+            s.week.iter().for_each(|(t, (all, _))| add(*t, all));
+        } else {
+            s.minutes.iter().for_each(|(t, tally)| add(t / step * step, tally));
         }
 
         let mut problems: HashMap<String, (Map<String, Value>, u64, Vec<String>)> = HashMap::new();
@@ -391,7 +470,11 @@ impl Metrics {
         problems.sort_by_key(|p| std::cmp::Reverse(p["lastAt"].as_u64()));
         problems.truncate(20);
 
-        let mut apis = Self::dimension(&s, 0, start);
+        let mut apis = if week {
+            Self::dimension(&s, 0, s.week.range(start..).map(|(_, (_, names))| names))
+        } else {
+            Self::dimension(&s, 0, Self::slots_since(&s, start))
+        };
         apis.sort_by_key(|a| std::cmp::Reverse(a["total"].as_u64()));
         let series: Vec<Value> = points
             .iter()
@@ -427,6 +510,26 @@ impl Metrics {
         found.into()
     }
 
+    /// Every matching request of a day, oldest first, in pieces. Stops when `send` says that nobody is reading any more.
+    pub fn csv(&self, filter: &Filter, day: &str, mut send: impl FnMut(String) -> bool) {
+        self.flush();
+        // The mark at the start tells Excel that this is UTF-8.
+        let mut text = String::from("\u{feff}time,api,store,status,code,message,detail,rows,ms,params,app_key,ip,request_id\r\n");
+        let mut open = true;
+        self.read_while(day, |r| {
+            if filter.matches(&r) {
+                csv_line(&mut text, &r);
+            }
+            if text.len() > 64 * 1024 {
+                open = send(std::mem::take(&mut text));
+            }
+            open
+        });
+        if open && !text.is_empty() {
+            send(text);
+        }
+    }
+
     pub fn find(&self, id: &str, day: &str) -> Option<Arc<Record>> {
         if let Some(r) = self.lock().recent.iter().rev().find(|r| r.id == id) {
             return Some(r.clone());
@@ -444,6 +547,30 @@ impl Metrics {
     pub fn idle_sec(&self) -> Option<u64> {
         self.lock().recent.back().map(|r| now_ms().saturating_sub(r.t) / 1000)
     }
+}
+
+fn csv_line(out: &mut String, r: &Record) {
+    let time = Local.timestamp_millis_opt(r.t as i64).single().map_or(String::new(), |t| t.format("%Y-%m-%d %H:%M:%S").to_string());
+    let text = |t: &Option<String>| t.clone().unwrap_or_default();
+    let number = |n: Option<u64>| n.map_or(String::new(), |n| n.to_string());
+    let params = r.params.as_ref().map_or(String::new(), |p| json!(p).to_string());
+    let api = r.api.clone().unwrap_or_else(|| r.path.clone());
+    let cells = [
+        time, api, text(&r.store), r.status.to_string(), text(&r.code), text(&r.message), text(&r.detail),
+        number(r.rows), r.ms.to_string(), params, text(&r.key), r.ip.clone(), r.id.clone(),
+    ];
+    for (i, cell) in cells.iter().enumerate() {
+        out.push_str(if i > 0 { "," } else { "" });
+        // Excel would run text starting with these as a formula.
+        let guard = if cell.starts_with(['=', '+', '-', '@', '\t', '\r']) { "'" } else { "" };
+        if cell.contains([',', '"', '\r', '\n']) {
+            out.push_str(&format!("\"{guard}{}\"", cell.replace('"', "\"\"")));
+        } else {
+            out.push_str(guard);
+            out.push_str(cell);
+        }
+    }
+    out.push_str("\r\n");
 }
 
 pub fn is_day(text: &str) -> bool {
@@ -482,5 +609,65 @@ mod tests {
         assert_eq!(ids(m.search(&problems, "", 10)), ["4", "3"]);
         assert_eq!(ids(m.search(&problems, &local_day(now_ms()), 1)), ["4"]);
         assert_eq!(m.stores()["S"]["total"], 4);
+    }
+
+    fn line(r: &Record) -> String {
+        format!("{}\n", serde_json::to_string(r).unwrap())
+    }
+
+    #[test]
+    fn a_week_is_counted_once_also_after_a_restart() {
+        let dir = std::env::temp_dir().join(format!("rm-week-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // One every 6 hours for 9 days; the first ones are too old for the graph.
+        let now = now_ms();
+        let times: Vec<u64> = (0..36).map(|i| now - i * 6 * 60 * MIN).collect();
+        for t in &times {
+            let r = Record { t: *t, ..rec("x", 5, if *t == times[8] { 500 } else { 200 }, None) };
+            let file = dir.join(format!("requests-{}.jsonl", local_day(*t)));
+            let old = std::fs::read_to_string(&file).unwrap_or_default();
+            std::fs::write(file, old + &line(&r)).unwrap();
+        }
+        let m = Metrics::open(dir, 100, 14);
+        let before = m.overview(24)["totals"]["total"].clone();
+        m.load_week();
+        m.record(rec("new", 5, 200, None));
+        let o = m.overview(168);
+        let wanted = times.iter().filter(|t| **t >= m.week_start()).count() as u64 + 1;
+        assert_eq!((&o["totals"]["total"], &o["totals"]["failed"], &o["apis"][0]["total"]), (&json!(wanted), &json!(1), &json!(wanted)));
+        let series = o["series"].as_array().unwrap();
+        assert_eq!((series.len(), &o["stepMs"]), (56, &json!(PART)));
+        assert_eq!((series[0]["t"].as_u64().unwrap() as i64 + m.offset_ms) % PART as i64, 0);
+        // The older days change neither the last 24 hours nor what happened last.
+        assert_eq!(m.overview(24)["totals"]["total"], json!(before.as_u64().unwrap() + 1));
+        assert!(o["apis"][0]["last"]["at"].as_u64().unwrap() >= now);
+        assert_eq!(o["apis"][0]["last"]["error"]["t"], times[8]);
+    }
+
+    #[test]
+    fn the_csv_has_the_whole_day_and_is_safe_in_excel() {
+        let m = Metrics::open(std::env::temp_dir().join(format!("rm-csv-{}", uuid::Uuid::new_v4())), 10, 14);
+        for i in 0..1500 {
+            m.record(rec(&format!("r{i}"), 5, 200, None));
+        }
+        m.record(Record { message: Some("=1+1, \"x\"".into()), ..rec("bad", 5, 500, Some("SQL_ERROR")) });
+        let all = |f: Filter| {
+            let mut out = String::new();
+            m.csv(&f, &local_day(now_ms()), |t| {
+                out.push_str(&t);
+                true
+            });
+            out
+        };
+        let text = all(Filter::default());
+        assert_eq!(text.lines().count(), 1502);
+        assert!(text.contains("\"'=1+1, \"\"x\"\"\"") && text.find("r0\r").unwrap() < text.find("r1499\r").unwrap());
+        assert_eq!(all(Filter { outcome: "failed".into(), ..Default::default() }).lines().count(), 2);
+        let mut sent = 0;
+        m.csv(&Filter::default(), &local_day(now_ms()), |_| {
+            sent += 1;
+            false
+        });
+        assert_eq!(sent, 1);
     }
 }

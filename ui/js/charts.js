@@ -55,7 +55,19 @@ function frame(width, height, max, format) {
       h('text', { x: PAD.left - 8, y: y(max * f) + 4, 'text-anchor': 'end' }, format(max * f))));
   return { y, grid };
 }
-function timeTicks(series, x, height, width) {
+/** A point is a moment, or in the week graph some hours of a day. */
+const HOUR = 3600000;
+const weekday = (t) => new Date(t).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+const when = (t, step) => (step > HOUR ? `${weekday(t)}, ${clock(t, false)} to ${clock(t + step, false)}` : clock(t, false));
+const isMidnight = (t) => new Date(t).getHours() === 0;
+
+function timeTicks(series, x, height, width, step) {
+  if (step > HOUR) {
+    const days = series.map((p, i) => [p, i]).filter(([p]) => isMidnight(p.t));
+    // Every second day where there is no room for all
+    const every = Math.ceil(days.length / Math.max(1, Math.floor(width / 80)));
+    return days.filter((_, n) => n % every === 0).map(([p, i]) => h('text', { x: Math.min(x(i), width - 68), y: height - 5, 'text-anchor': 'start' }, weekday(p.t)));
+  }
   const every = Math.max(1, Math.ceil(series.length / Math.max(2, Math.floor(width / 110))));
   return series.map((p, i) => i % every === 0 && i < series.length - every / 3 &&
     h('text', { x: x(i), y: height - 5, 'text-anchor': i ? 'middle' : 'start' }, clock(p.t, false)));
@@ -71,7 +83,7 @@ function chart(draw, label) {
   return box;
 }
 
-export function volumeChart(series) {
+export function volumeChart(series, step) {
   return chart((width) => {
     const height = 190;
     const max = niceMax(Math.max(...series.map((p) => p.total)), 4);
@@ -94,16 +106,16 @@ export function volumeChart(series) {
       });
       const hit = h('rect', { x: PAD.left + band * i, y: PAD.top, width: band, height: height - PAD.top - PAD.bottom, class: 'hit' });
       hit.addEventListener('pointerenter', () => showTip(hit, [
-        h('strong', null, clock(p.t, false)), ...KINDS.map((k) => tipRow(k, OUTCOMES[k], num(p[k]))),
+        h('strong', null, when(p.t, step)), ...KINDS.map((k) => tipRow(k, OUTCOMES[k], num(p[k]))),
       ]));
       hit.addEventListener('pointerleave', hideTip);
       return [marks, hit];
     });
-    return h('svg', { width, height }, grid, timeTicks(series, mid, height, width), cols);
+    return h('svg', { width, height }, grid, timeTicks(series, mid, height, width, step), cols);
   }, 'Requests over time');
 }
 
-export function speedChart(series) {
+export function speedChart(series, step) {
   return chart((width) => {
     const height = 130;
     const max = niceMax(Math.max(...series.map((p) => p.p95Ms)), 100);
@@ -126,24 +138,24 @@ export function speedChart(series) {
         cross.setAttribute('x1', mid(i));
         cross.setAttribute('x2', mid(i));
         cross.setAttribute('visibility', 'visible');
-        showTip(hit, [h('strong', null, clock(p.t, false)),
+        showTip(hit, [h('strong', null, when(p.t, step)),
           p.total ? tipRow(null, '95% finished within', ms(p.p95Ms)) : h('span', null, 'No requests'),
           p.total && tipRow(null, 'Slowest', ms(p.maxMs))].filter(Boolean));
       });
       hit.addEventListener('pointerleave', () => { cross.setAttribute('visibility', 'hidden'); hideTip(); });
       return hit;
     });
-    return h('svg', { width, height }, grid, timeTicks(series, mid, height, width), cross, h('path', { d, class: 'speed' }), lone, hits);
+    return h('svg', { width, height }, grid, timeTicks(series, mid, height, width, step), cross, h('path', { d, class: 'speed' }), lone, hits);
   }, 'Response time over time');
 }
 
 export const legend = () =>
   h('div', { class: 'legend' }, KINDS.map((k) => h('span', null, h('i', { class: `key ${k}` }), OUTCOMES[k])));
 
-export function seriesTable(series) {
+export function seriesTable(series, step) {
   const rows = series.filter((p) => p.total).reverse();
   return h('details', { class: 'as-table' }, h('summary', null, 'Show as table'),
     h('div', { class: 'scroll' }, h('table', null,
       h('thead', null, h('tr', null, h('th', null, 'Time'), KINDS.map((k) => h('th', { class: 'n' }, OUTCOMES[k])), h('th', { class: 'n' }, '95% within'), h('th', { class: 'n' }, 'Slowest'))),
-      h('tbody', null, rows.map((p) => h('tr', null, h('td', null, clock(p.t, false)), KINDS.map((k) => h('td', { class: 'n' }, num(p[k]))), h('td', { class: 'n' }, ms(p.p95Ms)), h('td', { class: 'n' }, ms(p.maxMs))))))));
+      h('tbody', null, rows.map((p) => h('tr', null, h('td', null, when(p.t, step)), KINDS.map((k) => h('td', { class: 'n' }, num(p[k]))), h('td', { class: 'n' }, ms(p.p95Ms)), h('td', { class: 'n' }, ms(p.maxMs))))))));
 }

@@ -74,15 +74,63 @@ export async function newKey(list, chosen = []) {
   return true;
 }
 
-function passwordPanel(isSet, done) {
+/** Ask for a password, and for a name when `named`. Resolves to { name, password }, or null. */
+function personForm({ title, text, named, yes }) {
+  return new Promise((resolve) => {
+    let answer = null;
+    const field = (label, el, help) => h('label', { class: 'field' }, h('span', null, label), el, help && h('small', null, help));
+    const name = h('input', { required: true, maxlength: 40, autocomplete: 'off' });
+    // Shown while typing: it has to be told to the person.
+    const password = h('input', { required: true, minlength: 8, autocomplete: 'off', spellcheck: 'false' });
+    const dlg = h('dialog', { class: 'confirm', 'aria-label': title },
+      h('form', { class: 'stack', onsubmit: (e) => { e.preventDefault(); answer = { name: name.value.trim(), password: password.value.trim() }; dlg.close(); } },
+        h('h2', null, title), h('p', null, text),
+        named && field('Name', name), field('Password', password, 'At least 8 letters or numbers. They can change it themselves on this page.'),
+        h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, yes))));
+    dlg.addEventListener('close', () => { dlg.remove(); resolve(answer); });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
+}
+
+function peoplePanel(people, passwordSet, done) {
+  const add = action(async () => {
+    const p = await personForm({ title: 'Add a person', text: 'They sign in with this name and password, and the history shows their name.', named: true, yes: 'Add' });
+    if (!p) return;
+    await post('/users', p);
+    toast(`${p.name} can sign in now`);
+    await done();
+  });
+  const row = (u) => h('li', null, h('div', null, h('strong', null, u.name), h('small', { class: 'quiet' }, `Added ${dateTime(u.createdAt)}`)),
+    h('div', { class: 'actions' },
+      h('button', { type: 'button', class: 'btn small', onclick: action(async () => {
+        const p = await personForm({ title: `New password for ${u.name}`, text: 'The present one stops working, and they have to sign in again.', yes: 'Save' });
+        if (!p) return;
+        await put(`/users/${u.id}`, { password: p.password });
+        toast('Password saved');
+      }) }, 'New password'),
+      h('button', { type: 'button', class: 'btn small danger-text', onclick: action(async () => {
+        if (!(await confirmBox(`Remove ${u.name}?`, 'They are signed out straight away. Their name stays in the history.', 'Remove'))) return;
+        await api(`/users/${u.id}`, { method: 'DELETE' });
+        toast(`${u.name} removed`);
+        await done();
+      }) }, 'Remove')));
+  return h('section', { class: 'panel' },
+    h('div', { class: 'panel-head' }, h('h2', null, 'People'), passwordSet && h('button', { type: 'button', class: 'btn small', onclick: add }, icon('plus'), 'Add a person')),
+    people.length ? h('ul', { class: 'copy-list key-list' }, people.map(row))
+      : h('p', { class: 'quiet' }, passwordSet ? 'Give everyone who uses these screens their own name, so the history shows who changed or deleted an API. They can do everything here except add and remove people.'
+        : 'Set the admin password first. After that you can give everyone their own name, and the history shows who changed an API.'));
+}
+
+function passwordPanel(isSet, done, name) {
   const input = (complete) => h('input', { type: 'password', required: true, autocomplete: complete });
   const current = input('current-password');
   const next = input('new-password');
   const again = input('new-password');
   const field = (label, el) => h('label', { class: 'field' }, h('span', null, label), el);
   return h('section', { class: 'panel' },
-    h('div', { class: 'panel-head' }, h('h2', null, 'Admin password'), h('span', { class: `tag ${isSet ? '' : 'gone'}` }, isSet ? 'Set' : 'Not set')),
-    h('p', { class: 'quiet' }, isSet ? 'This password opens these screens. No API key does.'
+    h('div', { class: 'panel-head' }, h('h2', null, name ? 'Your password' : 'Admin password'), h('span', { class: `tag ${isSet ? '' : 'gone'}` }, isSet ? 'Set' : 'Not set')),
+    h('p', { class: 'quiet' }, name ? `You are signed in as ${name}.` : isSet ? 'This password opens these screens. No API key does.'
       : 'Right now the main key opens these screens, so every app that has it could delete APIs. Set a password, and only the password will open them.'),
     h('form', { class: 'stack', onsubmit: (e) => {
       e.preventDefault();
@@ -95,7 +143,7 @@ function passwordPanel(isSet, done) {
     } },
       h('div', { class: 'field-row even' }, field(isSet ? 'Present password' : 'Main API key', current), field('New password', next), field('New password again', again)),
       h('div', { class: 'actions' }, h('button', { type: 'submit', class: 'btn primary' }, isSet ? 'Change password' : 'Set password'),
-        h('span', { class: 'quiet' }, 'Forgotten? Use “Reset admin password” in the tray menu of the server computer.'))));
+        h('span', { class: 'quiet' }, name ? 'Forgotten? The admin can give you a new one.' : 'Forgotten? Use “Reset admin password” in the tray menu of the server computer.'))));
 }
 
 export default async function keys(view, { signal }) {
@@ -140,7 +188,7 @@ export default async function keys(view, { signal }) {
       }) }, 'Delete')));
 
   async function load() {
-    const [d, all] = await Promise.all([api('/keys', { signal }), api('/apis', { signal })]);
+    const [d, all, people] = await Promise.all([api('/keys', { signal }), api('/apis', { signal }), api('/users', { signal })]);
     list = all.data;
     const noKey = list.filter((a) => !d.main.includes(a.id) && !d.data.some((k) => k.apis.includes(a.id)));
     body.replaceChildren(...[
@@ -160,7 +208,8 @@ export default async function keys(view, { signal }) {
             toast('Saved');
             await load();
           }) }, 'Edit')))),
-      d.passwordSet && passwordPanel(true, load),
+      people.admin && peoplePanel(people.data, d.passwordSet, load),
+      d.passwordSet && passwordPanel(true, load, people.admin ? '' : people.name),
     ].filter(Boolean));
   }
   await load();

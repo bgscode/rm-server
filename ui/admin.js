@@ -69,11 +69,14 @@ window.addEventListener('hashchange', async () => {
 });
 window.addEventListener('beforeunload', (e) => unsaved?.() && e.preventDefault());
 
+/** Name of the person; empty for the admin */
+let signedInAs = '';
+
 /* Theme */
 function drawFoot() {
   const dark = document.documentElement.dataset.theme === 'dark';
   $('btnTheme').replaceChildren(icon('theme'), h('span', { class: 'nav-text' }, dark ? 'Light colours' : 'Dark colours'));
-  $('btnLogout').replaceChildren(icon('logout'), h('span', { class: 'nav-text' }, 'Sign out'));
+  $('btnLogout').replaceChildren(icon('logout'), h('span', { class: 'nav-text' }, signedInAs ? `Sign out ${signedInAs}` : 'Sign out'));
 }
 $('btnTheme').onclick = () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -109,16 +112,22 @@ function showLogin() {
   document.querySelectorAll('dialog').forEach((d) => d.close());
   appEl.hidden = true;
   gate.hidden = false;
+  $('loginName').value = localStorage.getItem('rm-name') || '';
   $('loginKey').focus();
   api('/lock').then((l) => {
-    $('loginLabel').textContent = l.passwordSet ? 'Admin password' : 'API key';
-    $('loginHelp').textContent = l.passwordSet ? 'Use the admin password. You stay signed in for 24 hours.' : 'Use the API key set on this computer. You stay signed in for 24 hours.';
+    $('loginNameField').hidden = !l.people;
+    $('loginLabel').textContent = l.people ? 'Password' : l.passwordSet ? 'Admin password' : 'API key';
+    $('loginHelp').textContent = l.people ? 'Use your own name and password. You stay signed in for 24 hours.' : l.passwordSet ? 'Use the admin password. You stay signed in for 24 hours.' : 'Use the API key set on this computer. You stay signed in for 24 hours.';
   }).catch(() => {});
 }
 function showApp() {
   gate.hidden = true;
   appEl.hidden = false;
   render();
+  api('/session').then((s) => {
+    signedInAs = s.admin ? '' : s.name;
+    drawFoot();
+  }).catch(() => {});
 }
 document.addEventListener('signed-out', () => {
   if (!appEl.hidden) {
@@ -131,7 +140,9 @@ $('loginForm').addEventListener('submit', async (e) => {
   loginError('');
   $('btnLogin').disabled = true;
   try {
-    await post('/login', { apiKey: $('loginKey').value.trim() });
+    const name = $('loginNameField').hidden ? '' : $('loginName').value.trim();
+    await post('/login', { name, apiKey: $('loginKey').value.trim() });
+    localStorage.setItem('rm-name', name);
     $('loginKey').value = '';
     showApp();
   } catch (err) {

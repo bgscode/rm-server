@@ -86,7 +86,6 @@ impl Settings {
     pub fn limits(&self) -> Limits {
         let pool_max = self.num("DB_POOL_MAX", 20).max(1);
         Limits {
-            workers: 1,
             db_pool_max: pool_max,
             db_pool_min: self.num("DB_POOL_MIN", 0),
             db_pool_idle_ms: self.num("DB_POOL_IDLE_MS", 30_000),
@@ -110,7 +109,6 @@ impl Settings {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Limits {
-    pub workers: u64,
     pub db_pool_max: u64,
     pub db_pool_min: u64,
     pub db_pool_idle_ms: u64,

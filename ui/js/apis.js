@@ -18,6 +18,10 @@ const TYPE_LABEL = { store: 'Store', fiscalYear: 'Fiscal year', string: 'Text', 
 const TOKEN_LABEL = { __TODAY__: 'today', __YESTERDAY__: 'yesterday', __MONTH_START__: '1st of this month', __YEAR__: 'this year', __FY_START__: '1 April of this financial year', __FY_CODE__: 'financial year, like 26' };
 const BLANK = { name: '', description: '', sql: '', enabled: true, params: [{ name: 'store', type: 'store', required: true, aliases: ['storeId', 'store_id', 'connection'] }] };
 
+/** In place of a list of stores: every store in Yonolight, new ones too. The server knows this mark. */
+const ALL_STORES = '*';
+const onAll = (ids) => ids?.[0] === ALL_STORES;
+
 const splitFolder = (path) => String(path || '').split('/').map((s) => s.trim()).filter(Boolean);
 /** Without a chosen folder, matka/customer-info sits in "matka". The server follows the same rule. */
 const nameFolder = (name) => splitFolder(name).slice(0, -1).join('/');
@@ -68,7 +72,7 @@ export default async function apis(view, { signal, param, query: address, go, gu
     saveClosed();
   }
   const apiLink = (a) => h('div', { class: 'api-row' }, h('a', { href: `#/apis/${a.id}`, class: 'api-item', draggable: 'true', 'data-api': a.id, title: [a.name, a.description].filter(Boolean).join('\n'), 'aria-current': a.id === param ? 'true' : null },
-    methodTag(a.methods), h('span', null, leafName(a)), a.stores?.length > 0 && h('em', { class: 'many' }, `${num(a.stores.length)} stores`), a.enabled === false && h('em', null, 'Off')),
+    methodTag(a.methods), h('span', null, leafName(a)), a.stores?.length > 0 && h('em', { class: 'many' }, onAll(a.stores) ? 'All stores' : `${num(a.stores.length)} stores`), a.enabled === false && h('em', null, 'Off')),
     h('div', { class: 'row-actions' },
       rowButton('copy', `Duplicate ${a.name}`, () => go(`apis/new?copy=${a.id}`)),
       rowButton('trash', `Delete ${a.name}`, action(async () => {
@@ -347,7 +351,7 @@ function samples(name, params, method, many) {
 
 function drawEditor(root, item, { signal, go, guard }) {
   const isNew = !item.id;
-  /** Connections it runs on together. Empty: one store, named by the caller. */
+  /** Connections it runs on together, or only ALL_STORES. Empty: one store, named by the caller. */
   let stores = item.stores || [];
   const f = {
     name: h('input', { value: item.name, required: true, placeholder: 'matka/customer-info', spellcheck: 'false', 'aria-label': 'API name' }),
@@ -398,13 +402,13 @@ function drawEditor(root, item, { signal, go, guard }) {
     return names.length ? `${names.join(', ')}${rest ? ` and ${num(rest)} more` : ''}` : '';
   };
   async function chooseStores() {
-    const picked = await pickStores(stores);
+    const picked = await pickStores(onAll(stores) ? [] : stores);
     if (picked) setStores(picked);
     else drawRunsOn();
   }
   function setStores(next) {
     stores = next;
-    testStores = testStores.filter((id) => stores.includes(id));
+    testStores = onAll(stores) ? testStores : testStores.filter((id) => stores.includes(id));
     drawRunsOn();
     changed();
   }
@@ -414,10 +418,10 @@ function drawEditor(root, item, { signal, go, guard }) {
     paramNote.hidden = ![...params.children].some((row) => row.hidden);
     drawTestStores();
     runsOn.replaceChildren(h('strong', null, 'Runs on'),
-      segmented([['one', 'One store'], ['many', 'Several stores']], many ? 'many' : 'one', (v) => (v === 'one' ? setStores([]) : chooseStores()), 'Runs on'),
-      many ? h('span', null, h('b', null, `${num(stores.length)} ${stores.length === 1 ? 'store' : 'stores'}`), h('span', { class: 'quiet' }, ` ${storeList(stores)}`))
+      segmented([['one', 'One store'], ['many', 'Several stores'], ['all', 'All stores']], onAll(stores) ? 'all' : many ? 'many' : 'one', (v) => (v === 'many' ? chooseStores() : setStores(v === 'all' ? [ALL_STORES] : [])), 'Runs on'),
+      onAll(stores) ? h('span', { class: 'quiet' }, 'Every store in Yonolight. A new store joins by itself, a removed one leaves.') : many ? h('span', null, h('b', null, `${num(stores.length)} ${stores.length === 1 ? 'store' : 'stores'}`), h('span', { class: 'quiet' }, ` ${storeList(stores)}`))
         : h('span', { class: 'quiet' }, 'The caller says which one, like store=BV2.'),
-      many ? h('button', { type: 'button', class: 'btn small', onclick: chooseStores }, 'Change stores') : '');
+      many && !onAll(stores) ? h('button', { type: 'button', class: 'btn small', onclick: chooseStores }, 'Change stores') : '');
   }
   document.addEventListener('stores-loaded', drawRunsOn, { signal });
 
@@ -428,9 +432,9 @@ function drawEditor(root, item, { signal, go, guard }) {
     const few = testStores.length > 0;
     testOn.hidden = !stores.length;
     if (!stores.length) return;
-    const total = stores.length === 1 ? 'The 1 chosen store' : `All ${num(stores.length)} stores`;
+    const total = onAll(stores) ? 'All stores' : stores.length === 1 ? 'The 1 chosen store' : `All ${num(stores.length)} stores`;
     testOn.replaceChildren(h('strong', null, 'Test on'),
-      stores.length > 1 ? segmented([['all', total], ['few', few ? `Only ${num(testStores.length)}` : 'Only some']], few ? 'few' : 'all', async (v) => {
+      stores.length > 1 || onAll(stores) ? segmented([['all', total], ['few', few ? `Only ${num(testStores.length)}` : 'Only some']], few ? 'few' : 'all', async (v) => {
         if (v === 'few') return pickTestStores();
         testStores = [];
         return drawTestStores();
@@ -439,8 +443,8 @@ function drawEditor(root, item, { signal, go, guard }) {
       few ? h('button', { type: 'button', class: 'btn small', onclick: pickTestStores }, 'Change') : '');
   }
   async function pickTestStores() {
-    const picked = await pickStores(testStores, { from: stores, title: 'Test on these stores' });
-    if (picked) testStores = picked.length === stores.length ? [] : picked;
+    const picked = await pickStores(testStores, { from: onAll(stores) ? undefined : stores, title: 'Test on these stores' });
+    if (picked) testStores = !onAll(stores) && picked.length === stores.length ? [] : picked;
     drawTestStores();
   }
   const testValues = new Map();
@@ -539,7 +543,7 @@ function drawEditor(root, item, { signal, go, guard }) {
     running = new AbortController();
     runBtn.textContent = 'Stop';
     markError(0);
-    output.replaceChildren(h('p', { class: 'quiet', role: 'status' }, stores.length ? `Running on ${num((testStores.length || stores.length))} stores…` : 'Running on the store…'));
+    output.replaceChildren(h('p', { class: 'quiet', role: 'status' }, stores.length ? `Running on ${onAll(stores) && !testStores.length ? 'all' : num(testStores.length || stores.length)} stores…` : 'Running on the store…'));
     testSection.scrollIntoView({ block: 'start' });
     let askWrite = false;
     try {
@@ -604,13 +608,13 @@ function drawEditor(root, item, { signal, go, guard }) {
   async function versions() {
     const { data } = await api(`/history?api=${encodeURIComponent(item.id)}`);
     drawer(`Old versions of ${item.name}`, data.length ? data.map((v) => h('section', { class: 'version' },
-      h('div', { class: 'panel-head' }, h('strong', null, dateTime(v.at)), h('button', { class: 'btn small', onclick: action(async () => {
+      h('div', { class: 'panel-head' }, h('div', null, h('strong', null, `Replaced ${dateTime(v.at)}`), v.by && h('span', { class: 'quiet' }, ` by ${v.by}`)), h('button', { class: 'btn small', onclick: action(async () => {
         await post(`/history/${v.id}/restore`);
         guard(null);
         document.querySelector('dialog.drawer')?.close();
         toast('Old version is live again');
         go(`apis/${item.id}`, true);
-      }) }, 'Bring back')), h('pre', { class: 'code' }, v.api.sql))) : emptyState('No old versions', 'Each time you save, the previous version is kept here.'));
+      }) }, 'Bring back')), h('pre', { class: 'code' }, v.api.sql))) : emptyState('No old versions', 'Each time you save, the previous version is kept here. The last 3 stay.'));
   }
 
   (item.params || []).forEach(addParam);

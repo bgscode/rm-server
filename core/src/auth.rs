@@ -1,10 +1,13 @@
 //! The API key, the admin sign-in cookie, and the pause after too many wrong keys.
 use crate::connections::now_ms;
+use crate::options::User;
 use hmac::{Hmac, KeyInit, Mac};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// Shown in the history for whoever signs in with the admin password or the main key.
+pub const ADMIN: &str = "Admin";
 const COOKIE: &str = "rm_admin";
 const SESSION_MS: u64 = 24 * 60 * 60 * 1000;
 const FAIL_LIMIT: u32 = 5;
@@ -16,8 +19,30 @@ pub struct Auth {
     key: String,
     /// Hash of the admin password. While there is none, the main API key signs in.
     password: Mutex<Option<String>>,
+    users: Mutex<Vec<User>>,
     lockouts: Mutex<HashMap<String, (u32, u64)>>,
     noted: Mutex<HashMap<String, u64>>,
+}
+
+/// Who is using the admin screens.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Who {
+    /// None: the admin
+    pub id: Option<String>,
+    pub name: String,
+}
+
+impl Who {
+    pub fn admin() -> Who {
+        Who { id: None, name: ADMIN.into() }
+    }
+    pub fn is_admin(&self) -> bool {
+        self.id.is_none()
+    }
+}
+
+pub fn same_name(a: &str, b: &str) -> bool {
+    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 pub struct Lock {
@@ -67,7 +92,7 @@ fn password_matches(given: &str, hash: &str) -> bool {
 
 impl Auth {
     pub fn new(key: &str, password: Option<String>) -> Auth {
-        Auth { key: key.trim().into(), password: Mutex::new(password), lockouts: Mutex::default(), noted: Mutex::default() }
+        Auth { key: key.trim().into(), password: Mutex::new(password), users: Mutex::default(), lockouts: Mutex::default(), noted: Mutex::default() }
     }
 
     pub fn configured(&self) -> bool {
@@ -91,7 +116,36 @@ impl Auth {
         *self.password.lock().unwrap_or_else(|e| e.into_inner()) = hash;
     }
 
-    /// Whether this opens the admin screens.
+    pub fn set_users(&self, users: Vec<User>) {
+        *self.users.lock().unwrap_or_else(|e| e.into_inner()) = users;
+    }
+
+    pub fn has_users(&self) -> bool {
+        !self.users.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
+    fn user(&self, found: impl Fn(&User) -> bool) -> Option<User> {
+        self.users.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|u| found(u)).cloned()
+    }
+
+    /// Whoever this name and password belong to. No name means the admin.
+    pub fn sign_in(&self, name: &str, given: &str) -> Option<Who> {
+        if name.trim().is_empty() || same_name(name, ADMIN) {
+            return self.admin_matches(given).then(Who::admin);
+        }
+        let user = self.user(|u| same_name(&u.name, name))?;
+        password_matches(given, &user.hash).then_some(Who { id: Some(user.id), name: user.name })
+    }
+
+    /// Whether this is the password of the person who is signed in.
+    pub fn own_password(&self, who: &Who, given: &str) -> bool {
+        match &who.id {
+            None => self.admin_matches(given),
+            Some(id) => self.user(|u| u.id == *id).is_some_and(|u| password_matches(given, &u.hash)),
+        }
+    }
+
+    /// Whether this opens the admin screens as the admin.
     pub fn admin_matches(&self, given: &str) -> bool {
         match self.password() {
             // Slow on purpose, so other requests must not wait behind it.
@@ -100,19 +154,25 @@ impl Auth {
         }
     }
 
-    fn sign(&self, payload: &str) -> String {
+    /// `own` is the person's password hash: with a new password, or without the person, old sessions end.
+    fn sign(&self, payload: &str, own: &str) -> String {
         // With a password set, knowing the main key is not enough to make a session.
-        let secret = Sha256::digest(format!("{}{}", self.key, self.password().unwrap_or_default()).as_bytes());
+        let secret = Sha256::digest(format!("{}{}{own}", self.key, self.password().unwrap_or_default()).as_bytes());
         let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("any key length works");
         mac.update(payload.as_bytes());
         hex::encode(mac.finalize().into_bytes())
     }
 
     /// (Set-Cookie value, expiry)
-    pub fn start_session(&self, secure: bool) -> (String, u64) {
+    pub fn start_session(&self, who: &Who, secure: bool) -> (String, u64) {
         let exp = now_ms() + SESSION_MS;
-        let payload = format!("{exp}.{}", uuid::Uuid::new_v4().simple());
-        let token = format!("{payload}.{}", self.sign(&payload));
+        let mut payload = format!("{exp}.{}", uuid::Uuid::new_v4().simple());
+        let mut own = String::new();
+        if let Some(id) = &who.id {
+            payload.push_str(&format!(".{id}"));
+            own = self.user(|u| u.id == *id).map_or(String::new(), |u| u.hash);
+        }
+        let token = format!("{payload}.{}", self.sign(&payload, &own));
         (cookie(&token, SESSION_MS / 1000, secure), exp)
     }
 
@@ -120,12 +180,20 @@ impl Auth {
         cookie("", 0, secure)
     }
 
-    /// Expiry of a valid session cookie.
-    pub fn session(&self, cookies: &str) -> Option<u64> {
+    /// Expiry of a valid session cookie, and whose it is.
+    pub fn session(&self, cookies: &str) -> Option<(u64, Who)> {
         let token = cookies.split(';').filter_map(|p| p.split_once('=')).find(|(k, _)| k.trim() == COOKIE)?.1.trim();
         let (payload, signature) = token.rsplit_once('.')?;
-        let exp: u64 = payload.split_once('.')?.0.parse().ok()?;
-        (self.configured() && same(signature, &self.sign(payload)) && exp > now_ms()).then_some(exp)
+        let (exp, rest) = payload.split_once('.')?;
+        let exp: u64 = exp.parse().ok()?;
+        let (who, own) = match rest.split_once('.') {
+            None => (Who::admin(), String::new()),
+            Some((_, id)) => {
+                let user = self.user(|u| u.id == id)?;
+                (Who { id: Some(user.id), name: user.name }, user.hash)
+            }
+        };
+        (self.configured() && same(signature, &self.sign(payload, &own)) && exp > now_ms()).then_some((exp, who))
     }
 
     pub fn lock_state(&self, ip: &str) -> Lock {
@@ -184,9 +252,9 @@ mod tests {
     fn sessions_cannot_be_forged_and_guessing_is_blocked() {
         let auth = Auth::new(" secret ", None);
         assert!(auth.key_matches("secret") && !auth.key_matches("Secret") && !Auth::new("", None).key_matches(""));
-        let (set, exp) = auth.start_session(false);
+        let (set, exp) = auth.start_session(&Who::admin(), false);
         let token = set.split(';').next().unwrap().to_string();
-        assert_eq!(auth.session(&format!("a=b; {token}")), Some(exp));
+        assert_eq!(auth.session(&format!("a=b; {token}")), Some((exp, Who::admin())));
         assert_eq!(auth.session(&token.replacen(&exp.to_string(), &(exp + 1).to_string(), 1)), None);
         assert_eq!(Auth::new("other", None).session(&token), None);
         assert_eq!(auth.session("rm_admin=x"), None);
@@ -207,5 +275,33 @@ mod tests {
         assert!(auth.lock_state("2").blocked.is_none());
         auth.succeeded("1");
         assert_eq!(auth.lock_state("1").attempts_left, 5);
+    }
+
+    #[test]
+    fn people_sign_in_with_their_own_name_and_password() {
+        let auth = Auth::new("main key", Some(hash_password("admin pass")));
+        let user = |hash: &str| User { id: "u1".into(), name: "Asha".into(), hash: hash.into(), created_at: 0 };
+        auth.set_users(vec![user(&hash_password("asha pass"))]);
+        let asha = auth.sign_in(" asha ", "asha pass").unwrap();
+        assert_eq!((asha.name.as_str(), asha.is_admin()), ("Asha", false));
+        assert!(auth.sign_in("", "admin pass").unwrap().is_admin() && auth.sign_in("ADMIN", "admin pass").unwrap().is_admin());
+        for (name, given) in [("", "asha pass"), ("Asha", "admin pass"), ("Asha", "main key"), ("Ravi", "asha pass"), ("", "main key")] {
+            assert_eq!(auth.sign_in(name, given), None);
+        }
+        assert!(auth.own_password(&asha, "asha pass") && !auth.own_password(&asha, "admin pass"));
+
+        let token = |who: &Who| auth.start_session(who, false).0.split(';').next().unwrap().to_string();
+        let mine = token(&asha);
+        assert_eq!(auth.session(&mine).unwrap().1, asha);
+        // Cutting the person out of the cookie does not make it the admin's.
+        let mut parts: Vec<&str> = mine.split('.').collect();
+        parts.remove(2);
+        assert_eq!(auth.session(&parts.join(".")), None);
+        // A new password, or being removed, ends the sessions.
+        auth.set_users(vec![user(&hash_password("asha pass"))]);
+        assert_eq!(auth.session(&mine), None);
+        let mine = token(&asha);
+        auth.set_users(vec![]);
+        assert_eq!(auth.session(&mine), None);
     }
 }

@@ -1,6 +1,6 @@
 //! The web server: request ids, API keys, routing, and errors as readable JSON.
 use crate::auth::Auth;
-use crate::connections::{now_ms, Catalog};
+use crate::connections::{now_ms, Catalog, Reason};
 use crate::db::Db;
 use crate::errors::ApiError;
 use crate::metrics::{Metrics, Record};
@@ -26,6 +26,8 @@ use std::time::{Duration, Instant};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Time for running requests to finish when the server stops.
 const DRAIN: Duration = Duration::from_secs(5);
+/// How often to ask Yonolight for new stores, when an API runs on all of them
+const NEW_STORES_EVERY: Duration = Duration::from_secs(30 * 60);
 const MB: usize = 1024 * 1024;
 
 pub struct Server {
@@ -169,12 +171,14 @@ impl Server {
         let dir = settings.data_dir.clone();
         let catalog = Arc::new(Catalog::new(&settings));
         let options = Options::open(dir.join("options.json"));
+        let auth = Auth::new(settings.get("RM_API_KEY"), options.get().admin_password.clone());
+        auth.set_users(options.get().users.clone());
         Arc::new(Server {
             registry: Registry::open(dir.join("apis.json"), seed),
             metrics: Metrics::open(dir.join("logs"), limits.log_memory, limits.log_retention_days),
             db: Db::new(limits.clone(), catalog.clone(), dir.clone()),
             catalog,
-            auth: Auth::new(settings.get("RM_API_KEY"), options.get().admin_password.clone()),
+            auth,
             cache: Mutex::new(Cache::new(limits.cache_max_bytes)),
             flights: Mutex::default(),
             started: Instant::now(),
@@ -380,7 +384,21 @@ pub async fn start(settings: Settings, seed: &str) -> std::io::Result<Running> {
         }
     });
 
-    let chores = vec![chores, tokio::spawn(watch::checks(server.clone())), tokio::spawn(watch::alerts_and_backup(server.clone()))];
+    let me = server.clone();
+    std::thread::spawn(move || me.metrics.load_week());
+    let me = server.clone();
+    let new_stores = tokio::spawn(async move {
+        loop {
+            if me.registry.follows_all_stores() {
+                if let Err(e) = me.catalog.refresh(Reason::MissingStore).await {
+                    log!("could not look for new stores: {}", e.to_api("", "").message);
+                }
+            }
+            tokio::time::sleep(NEW_STORES_EVERY).await;
+        }
+    });
+
+    let chores = vec![chores, new_stores, tokio::spawn(watch::checks(server.clone())), tokio::spawn(watch::alerts_and_backup(server.clone()))];
 
     let mut names = server.registry.live_names();
     names.sort();

@@ -106,7 +106,7 @@ Normal API ek hi store par chalti hai, jiska naam call mein aata hai. Ek hi call
 - Call mein `store` bhejne ki zaroorat nahi. Sirf kuch stores chahiye to `store=BV2,ME` bhejein. Wo stores API ki chuni hui list mein hone chahiye.
 - Koi store band ho to baaki ka data phir bhi aata hai. Band hone ke baad pehli call mein 30 second tak lag sakte hain, uske baad uska error turant aata hai aur app use peeche se dobara try karti rehti hai.
 - Aisi API sirf data padh sakti hai (SELECT). Data badalne wali SQL ek hi store par chalti hai.
-- Naya store khulne par use list mein khud jodna padta hai.
+- Naya store khulne par use list mein khud jodna padta hai. Har store chahiye to **All stores** chunein: naya store Yonolight mein aane ke aadhe ghante ke andar apne aap jud jata hai, aur hata hua store nikal jata hai. Kisi purane saal ke liye call mein `fy=2024-25` bhejein.
 
 ### Folders
 
@@ -211,6 +211,8 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 
 **Admin password:** **Keys** page par set karein. Uske baad admin sirf password se khulta hai, kisi API key se nahi. Jab tak password set nahi hai, main key se hi admin khulta hai, yaani jis app ke paas woh key hai woh APIs delete bhi kar sakti hai. Password bhool jayein to server PC par tray icon ke menu mein **Reset admin password** dabayein.
 
+**Har insaan ka alag naam:** admin password set karne ke baad **Keys** page par **Add a person** dabayein, naam aur password dein. Woh apne naam aur password se sign in karta hai, aur API ki history mein dikhta hai ki kisne kya badla ya delete kiya. Admin sign in karte waqt naam khaali chhodta hai. Har koi sab kuch kar sakta hai, bas log jodna aur hatana sirf admin ka kaam hai.
+
 **Har app ki alag key:** **New key** dabayein, app ka naam likhein aur APIs chunein. Key sirf ek baar dikhti hai, usi waqt copy karke app mein daalein. Woh key sirf chuni hui APIs chalati hai.
 
 - **On / Off** se key turant band ya chalu hoti hai.
@@ -232,9 +234,9 @@ Internet band ho to message ruka rehta hai aur 6 ghante tak dobara bheja jata ha
 
 | Page | Kaam |
 |---|---|
-| **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores |
+| **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores. Graph 1 ghante se 7 din tak ka |
 | **APIs** | API banana, badalna, test karna, purana version wapas lana |
-| **Requests** | Pichhle 14 din ki har request. Fail hui request laal dikhti hai. Filter, search aur CSV download |
+| **Requests** | Pichhle 14 din ki har request. Fail hui request laal dikhti hai. Filter aur search. Screen par 300 rows aati hain, CSV mein us din ki saari |
 | **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. Financial year aur group se chhaantein, **Check** se turant dekhein |
 | **Keys** | Admin password, har app ki key |
 | **Alerts** | Stores ki apne aap checking, Telegram, WhatsApp aur email |
@@ -256,7 +258,7 @@ Turant karna ho to tray icon par right click karke **Check for updates** dabayei
 - **Haath se backup:** **System** page par **Download backup**. Backup mein saari APIs hoti hain. App keys ka sirf hash hota hai, isliye backup se koi key nahi nikal sakta, par load karne par purani app keys phir chalne lagti hain. Main key aur passwords nahi hote.
 - **Backup se delete ki hui app key** bhi wapas aa jati hai. Load karne ke baad **Keys** page dekh lein.
 - **Naye PC par:** app install karein, setup bharein, phir **System** page par **Load backup**. Same naam ki API badal jati hai, baaki waisi hi rehti hain.
-- **Galti se API delete ya kharab ho gayi:** **System** page par **Changed and deleted APIs** mein **Bring back** dabayein.
+- **Galti se API delete ya kharab ho gayi:** **System** page par **Changed and deleted APIs** mein **Bring back** dabayein. Har API ke pichhle 3 version rehte hain, kisne badla uske naam ke saath.
 
 ## Settings
 
@@ -285,7 +287,9 @@ Port, keys aur limits **System** page ke **Settings** mein badalti hain. Save ka
 
 **Doosre PC se link nahi khul raha.** `localhost` ki jagah server PC ka IP likhein (**System** page par likha hai). Phir bhi na khule to us PC ke Windows Firewall mein port 5000 allow karein. Router se ise seedha internet par na kholein.
 
-**Server chalu nahi ho raha.** Tray icon ke menu se **Open logs folder** kholkar sabse nayi `server` file dekhein. `could not start` likha ho to aksar port 5000 koi aur program use kar raha hota hai: `.env` mein `PORT` badlein.
+**"Port 5000 is not free" likha aa raha hai.** Koi aur program wahi port use kar raha hai. Use band karein, ya `.env` mein `PORT` badlein (phir har app ko naya port dena hoga). Mac par aksar AirPlay Receiver hota hai. Port khaali hote hi server khud chalu ho jata hai.
+
+**Server chalu nahi ho raha.** Tray icon ke menu se **Open logs folder** kholkar sabse nayi `server` file dekhein. `could not start` ke aage wajah likhi hoti hai.
 
 **Saare stores ek saath check karne hain.** Developer wale folder mein `cargo run --release -p rm-core -- check <data folder> <.env file>` chalayein. Har store ka OK ya fail hone ki wajah aa jati hai.
 

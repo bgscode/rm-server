@@ -14,7 +14,10 @@ const RESERVED: [&str; 4] = ["health", "admin", "api", "favicon.ico"];
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 /// What an API answers to when no request type was chosen for it.
 pub const DEFAULT_METHODS: [&str; 2] = ["GET", "POST"];
-const HISTORY_LIMIT: usize = 200;
+/// Old versions kept of each API
+const VERSIONS_KEPT: usize = 3;
+/// In place of a list of stores: every store Yonolight has, new ones too.
+pub const ALL_STORES: &str = "*";
 
 type Json = Map<String, Value>;
 
@@ -32,7 +35,7 @@ pub struct Api {
     pub timeout_ms: Option<u64>,
     pub updated_at: String,
     pub read_only: bool,
-    /// Connection ids it runs on together. Empty means one store, named by the caller.
+    /// Connection ids it runs on together, or only `ALL_STORES`. Empty means one store, named by the caller.
     pub stores: Vec<String>,
     /// Whether the main key may call it. APIs made before there were app keys: yes. New ones: no.
     pub main_key: bool,
@@ -69,6 +72,10 @@ pub fn store_ids(v: &Value) -> Vec<String> {
     let mut seen = HashSet::new();
     let ids = v.as_array().into_iter().flatten().filter_map(js_string).map(|s| s.trim().to_string());
     ids.filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
+}
+
+pub fn on_all_stores(stores: &[String]) -> bool {
+    stores.iter().any(|s| s == ALL_STORES)
 }
 
 /// One call must never change many databases at once.
@@ -211,7 +218,10 @@ fn put_options(api: &mut Json, input: &Json) -> Result<(), ApiError> {
         folder => put(api, "group", Some(json!(folder))),
     }
     put(api, "methods", clean_methods(input.get("methods"))?);
-    let stores = input.get("stores").map_or(vec![], store_ids);
+    let mut stores = input.get("stores").map_or(vec![], store_ids);
+    if on_all_stores(&stores) {
+        stores = vec![ALL_STORES.into()];
+    }
     check_many(&stores, str_of(api, "sql"))?;
     put(api, "stores", (!stores.is_empty()).then(|| json!(stores)));
     Ok(())
@@ -418,6 +428,11 @@ impl Registry {
         self.lock().apis.clone()
     }
 
+    /// Whether any API needs to know about new stores.
+    pub fn follows_all_stores(&self) -> bool {
+        self.lock().by_name.values().any(|a| a.enabled && on_all_stores(&a.stores))
+    }
+
     pub fn live_names(&self) -> Vec<String> {
         self.lock().by_name.values().filter(|a| a.enabled).map(|a| a.name.clone()).collect()
     }
@@ -444,11 +459,12 @@ impl Registry {
         Ok(api)
     }
 
-    pub fn update(&self, id: &str, input: &Json) -> Result<Json, ApiError> {
+    /// `by` is the name of the person, for the history.
+    pub fn update(&self, id: &str, input: &Json, by: &str) -> Result<Json, ApiError> {
         let mut s = self.fresh();
         let i = s.position(id)?;
         let updated = s.merged(&s.apis[i], input)?;
-        self.remember("changed", [&s.apis[i]]);
+        self.remember("changed", by, [&s.apis[i]]);
         let mut apis = s.apis.clone();
         apis[i] = updated.clone();
         self.save(&mut s, apis)?;
@@ -468,17 +484,17 @@ impl Registry {
         self.save(&mut s, apis)
     }
 
-    pub fn remove(&self, id: &str) -> Result<(), ApiError> {
+    pub fn remove(&self, id: &str, by: &str) -> Result<(), ApiError> {
         let mut s = self.fresh();
         let i = s.position(id)?;
-        self.remember("deleted", [&s.apis[i]]);
+        self.remember("deleted", by, [&s.apis[i]]);
         let mut apis = s.apis.clone();
         apis.remove(i);
         self.save(&mut s, apis)
     }
 
     /// Add new APIs and update same-named ones. Nothing is saved if any entry is invalid.
-    pub fn import(&self, list: &[Value]) -> Result<(usize, usize), ApiError> {
+    pub fn import(&self, list: &[Value], by: &str) -> Result<(usize, usize), ApiError> {
         if list.is_empty() {
             return Err(ApiError::invalid("The file has no APIs in it"));
         }
@@ -512,7 +528,7 @@ impl Registry {
                 Some(i) => replaced.push(std::mem::replace(&mut draft.apis[i], api)),
             }
         }
-        self.remember("changed", &replaced);
+        self.remember("changed", by, &replaced);
         self.save(&mut s, draft.apis)?;
         Ok((added, replaced.len()))
     }
@@ -636,26 +652,31 @@ impl Registry {
     }
 
     /// Keep the version that is about to be replaced.
-    fn remember<'a>(&self, action: &str, apis: impl IntoIterator<Item = &'a Json>) {
+    fn remember<'a>(&self, action: &str, by: &str, apis: impl IntoIterator<Item = &'a Json>) {
         let at = now();
         let mut rows: Vec<Value> =
-            apis.into_iter().map(|a| json!({ "id": new_id(), "at": at, "action": action, "api": a })).collect();
+            apis.into_iter().map(|a| json!({ "id": new_id(), "at": at, "action": action, "by": by, "api": a })).collect();
         if rows.is_empty() {
             return;
         }
         rows.extend(self.history());
-        rows.truncate(HISTORY_LIMIT);
+        let mut kept: HashMap<String, usize> = HashMap::new();
+        rows.retain(|r| {
+            let n = kept.entry(r["api"]["id"].as_str().unwrap_or("").into()).or_default();
+            *n += 1;
+            *n <= VERSIONS_KEPT
+        });
         if let Err(e) = write_safely(&self.beside(".history.json"), &serde_json::to_string(&rows).unwrap_or_default()) {
             log!("Could not save API history: {e}");
         }
     }
 
-    pub fn restore(&self, history_id: &str) -> Result<Json, ApiError> {
+    pub fn restore(&self, history_id: &str, by: &str) -> Result<Json, ApiError> {
         let row = self.history().into_iter().find(|h| h["id"] == history_id);
         let old = row.as_ref().and_then(|r| r["api"].as_object());
         let old = old.ok_or_else(|| ApiError::not_found("This version is no longer available"))?;
         if self.fresh().position(str_of(old, "id")).is_ok() {
-            return self.update(str_of(old, "id"), &with_options_off(old));
+            return self.update(str_of(old, "id"), &with_options_off(old), by);
         }
         let mut s = self.fresh();
         s.check_name(old.get("name"), None)?;
@@ -691,20 +712,20 @@ mod tests {
         let r = registry("history");
         let api = r.create(&obj(json!({"name":"one","sql":"SELECT 1","cacheSeconds":5}))).unwrap();
         let id = str_of(&api, "id").to_string();
-        r.update(&id, &obj(json!({"sql":"SELECT 2","cacheSeconds":0}))).unwrap();
+        r.update(&id, &obj(json!({"sql":"SELECT 2","cacheSeconds":0})), "Asha").unwrap();
         assert_eq!(r.find("ONE").unwrap().sql, "SELECT 2");
         assert_eq!(r.find("one").unwrap().cache_seconds, 0);
-        r.restore(r.history()[0]["id"].as_str().unwrap()).unwrap();
+        r.restore(r.history()[0]["id"].as_str().unwrap(), "Asha").unwrap();
         assert_eq!((r.find("one").unwrap().sql.as_str(), r.find("one").unwrap().cache_seconds), ("SELECT 1", 5));
 
-        r.remove(&id).unwrap();
+        r.remove(&id, "Asha").unwrap();
         assert!(r.find("one").is_none());
-        r.restore(r.history()[0]["id"].as_str().unwrap()).unwrap();
+        r.restore(r.history()[0]["id"].as_str().unwrap(), "Asha").unwrap();
         assert!(r.find("one").is_some());
 
-        assert_eq!(r.import(&[json!({"name":"two","sql":"SELECT 1"}), json!({"name":"bad","sql":""})]).unwrap_err().code, "VALIDATION");
+        assert_eq!(r.import(&[json!({"name":"two","sql":"SELECT 1"}), json!({"name":"bad","sql":""})], "Asha").unwrap_err().code, "VALIDATION");
         assert_eq!(r.list().len(), 1);
-        assert_eq!(r.import(&[json!({"name":"one","sql":"SELECT 9"}), json!({"name":"two","sql":"SELECT 1"})]).unwrap(), (1, 1));
+        assert_eq!(r.import(&[json!({"name":"one","sql":"SELECT 9"}), json!({"name":"two","sql":"SELECT 1"})], "Asha").unwrap(), (1, 1));
         assert_eq!(r.create(&obj(json!({"name":"p","sql":"x","params":[{"name":"a"},{"name":"A"}]}))).unwrap_err().code, "VALIDATION");
         assert_eq!(r.create(&obj(json!({"name":"admin/x","sql":"x"}))).unwrap_err().code, "VALIDATION");
         assert_eq!(r.create(&obj(json!({"name":"Two","sql":"x"}))).unwrap_err().code, "CONFLICT");
@@ -713,7 +734,7 @@ mod tests {
         std::fs::write(&r.file, r#"{"apis":[{"id":"h","name":"hand","sql":"SELECT 3","note":"keep"}]}"#).unwrap();
         r.reload_if_changed();
         assert!(r.find("hand").is_some());
-        r.update("h", &obj(json!({"description":"d"}))).unwrap();
+        r.update("h", &obj(json!({"description":"d"})), "Asha").unwrap();
         assert!(std::fs::read_to_string(&r.file).unwrap().contains("\"note\": \"keep\""));
         // A damaged file falls back to the backup.
         std::fs::write(&r.file, "{oops").unwrap();
@@ -748,7 +769,7 @@ mod tests {
         assert_eq!(r.remove_folder("crate").unwrap_err().code, "CONFLICT");
         let b = make(&r, "b", Some("crate/inner"));
         assert_eq!(r.remove_folder("crate/inner").unwrap_err().code, "CONFLICT");
-        r.remove(&b).unwrap();
+        r.remove(&b, "Asha").unwrap();
         r.remove_folder("crate/inner").unwrap();
         assert_eq!(r.folders(), ["crate"]);
         r.remove_folder("crate").unwrap();
@@ -767,15 +788,15 @@ mod tests {
         // The name alone would put this one in "matka".
         r.move_api(&b, "").unwrap();
         assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
-        r.update(&b, &obj(json!({"description":"d"}))).unwrap();
+        r.update(&b, &obj(json!({"description":"d"})), "Asha").unwrap();
         assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
         r.rename_folder("matka", "Games").unwrap();
         assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
         assert!(r.find("matka/b").is_some());
         r.move_api(&b, "matka").unwrap();
         assert_eq!(group(&r, "matka/b"), None);
-        r.update(&b, &obj(json!({"group":"/"}))).unwrap();
-        r.update(&b, &obj(json!({"name":"b"}))).unwrap();
+        r.update(&b, &obj(json!({"group":"/"})), "Asha").unwrap();
+        r.update(&b, &obj(json!({"name":"b"})), "Asha").unwrap();
         assert_eq!(group(&r, "b"), None);
         assert!(r.history().iter().all(|h| h["action"] == "changed") && r.history().len() == 3);
         assert_eq!(r.move_api("nope", "x").unwrap_err().code, "NOT_FOUND");
@@ -787,24 +808,24 @@ mod tests {
         let api = r.create(&obj(json!({"name":"many","sql":"SELECT 1","stores":["c1"," c2 ","c1",""]}))).unwrap();
         let id = str_of(&api, "id");
         assert_eq!(r.find("many").unwrap().stores, ["c1", "c2"]);
-        r.update(id, &obj(json!({"description":"d"}))).unwrap();
+        r.update(id, &obj(json!({"description":"d"})), "Asha").unwrap();
         assert_eq!(r.find("many").unwrap().stores.len(), 2);
-        assert_eq!(r.update(id, &obj(json!({"sql":"DELETE FROM X"}))).unwrap_err().code, "VALIDATION");
-        r.update(id, &obj(json!({"stores":[],"sql":"DELETE FROM X"}))).unwrap();
+        assert_eq!(r.update(id, &obj(json!({"sql":"DELETE FROM X"})), "Asha").unwrap_err().code, "VALIDATION");
+        r.update(id, &obj(json!({"stores":[],"sql":"DELETE FROM X"})), "Asha").unwrap();
         assert!(r.find("many").unwrap().stores.is_empty());
     }
 
     #[test]
     fn new_apis_are_closed_to_the_main_key() {
         let r = registry("keys");
-        r.import(&[json!({"id":"old","name":"old","sql":"SELECT 1"}), json!({"id":"shut","name":"shut","sql":"SELECT 1","mainKey":false})]).unwrap();
+        r.import(&[json!({"id":"old","name":"old","sql":"SELECT 1"}), json!({"id":"shut","name":"shut","sql":"SELECT 1","mainKey":false})], "Asha").unwrap();
         let new = id_of(&r.create(&obj(json!({"name":"new","sql":"SELECT 1"}))).unwrap());
         let open = |n: &str| r.find(n).unwrap().main_key;
         assert_eq!((open("old"), open("shut"), open("new")), (true, false, false));
         assert_eq!(r.find("old").unwrap().id, "old");
         // Saving or restoring an API does not open or close it.
-        r.update(&new, &obj(json!({"sql":"SELECT 2","mainKey":true}))).unwrap();
-        r.restore(r.history()[0]["id"].as_str().unwrap()).unwrap();
+        r.update(&new, &obj(json!({"sql":"SELECT 2","mainKey":true})), "Asha").unwrap();
+        r.restore(r.history()[0]["id"].as_str().unwrap(), "Asha").unwrap();
         assert!(!open("new"));
         r.set_main_key(&[new]).unwrap();
         assert_eq!((open("old"), open("shut"), open("new")), (false, false, true));
@@ -820,5 +841,31 @@ mod tests {
         r.create(&obj(json!({"name":"only","sql":"x","methods":["delete","POST","post"]}))).unwrap();
         assert_eq!(r.find("only").unwrap().methods, ["POST", "DELETE"]);
         assert_eq!(r.create(&obj(json!({"name":"x","sql":"x","methods":["FETCH"]}))).unwrap_err().code, "VALIDATION");
+    }
+
+    #[test]
+    fn three_versions_of_each_api_are_kept_with_who_changed_them() {
+        let r = registry("versions");
+        let (a, b) = (make(&r, "a", None), make(&r, "b", None));
+        r.update(&b, &obj(json!({"sql":"SELECT 'b'"})), "Ravi").unwrap();
+        for n in 1..=5 {
+            r.update(&a, &obj(json!({"sql":format!("SELECT {n}")})), "Asha").unwrap();
+        }
+        let of = |id: &str| r.history().into_iter().filter(|h| h["api"]["id"] == id).collect::<Vec<_>>();
+        assert_eq!(of(&a).iter().map(|h| h["api"]["sql"].as_str().unwrap().to_string()).collect::<Vec<_>>(), ["SELECT 4", "SELECT 3", "SELECT 2"]);
+        assert_eq!((of(&b).len(), &of(&b)[0]["by"], &of(&a)[0]["by"]), (1, &json!("Ravi"), &json!("Asha")));
+        // The oldest one can still be brought back, although it leaves the list by that.
+        r.restore(of(&a)[2]["id"].as_str().unwrap(), "Ravi").unwrap();
+        assert_eq!((r.find("a").unwrap().sql.as_str(), of(&a).len()), ("SELECT 2", 3));
+    }
+
+    #[test]
+    fn all_stores_stands_alone_and_only_reads() {
+        let r = registry("all-stores");
+        assert!(!r.follows_all_stores());
+        let id = id_of(&r.create(&obj(json!({"name":"every","sql":"SELECT 1","stores":["c1","*"]}))).unwrap());
+        assert_eq!(r.find("every").unwrap().stores, [ALL_STORES]);
+        assert!(r.follows_all_stores());
+        assert_eq!(r.update(&id, &obj(json!({"sql":"DELETE FROM X"})), "Asha").unwrap_err().code, "VALIDATION");
     }
 }

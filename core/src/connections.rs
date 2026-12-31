@@ -4,6 +4,7 @@ use crate::log;
 use crate::params::{js_string, truthy};
 use crate::settings::Settings;
 use serde_json::{json, Map, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -350,6 +351,12 @@ impl Catalog {
     }
 }
 
+/// Each store's Live database, or whatever it has when there is none. "Current" in the admin screens means the same.
+pub fn current_stores(list: &List) -> Vec<Arc<Connection>> {
+    let live: HashSet<String> = list.iter().filter(|c| norm(c.year()) == "live").map(|c| c.label()).collect();
+    list.iter().filter(|c| norm(c.year()) == "live" || !live.contains(&c.label())).cloned().collect()
+}
+
 fn pick(list: &List, store: &str, fiscal_year: Option<&str>) -> Option<Arc<Connection>> {
     let key = norm(store);
     if key.is_empty() {
@@ -391,6 +398,8 @@ mod tests {
         assert!(list[0].wanted("", None) && list[0].wanted("zz, a01", None) && list[0].wanted("Main", Some("live")));
         assert!(!list[0].wanted("zz", None) && !list[0].wanted("a01", Some("2024-25")) && !list[0].wanted(",", None));
         assert_eq!(list[0].hosts().len(), 1);
+        let old_only = parse_list(&json!([{"id":"n","store":{"code":"N"},"fiscalYear":{"name":"2024-25"}}, list[0].raw, list[1].raw])).unwrap();
+        assert_eq!(current_stores(&old_only).iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["n", "c1"]);
         assert!(!serde_json::to_string(&list[0].public()).unwrap().contains("password"));
     }
 }

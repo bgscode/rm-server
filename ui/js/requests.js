@@ -1,7 +1,9 @@
-import { h, api, poll, pageHead, pageTop, num, ms, bytes, clock, badge, outcomeOf, emptyState, drawer, copy, download, toCsv, segmented } from './lib.js';
+import { h, api, action, poll, pageHead, pageTop, num, ms, bytes, clock, badge, outcomeOf, emptyState, drawer, copy, segmented } from './lib.js';
 
 /** Slower than this is worth a look. */
 const SLOW_MS = 5000;
+/** Rows on the screen */
+const LIMIT = 300;
 
 const fact = (label, value) => value != null && value !== '' && h('div', null, h('dt', null, label), h('dd', null, value));
 
@@ -43,6 +45,12 @@ export default async function requests(view, { signal, query, go }) {
   const clear = h('button', { type: 'button', class: 'btn quiet-btn', onclick: () => go('requests', true) }, 'Clear filters');
   const pip = (kind, label) => [h('i', { class: `pip ${kind}`, 'aria-hidden': 'true' }), label];
   const fail = (err) => signal.aborted || (note.textContent = err.message);
+  const chosen = () => Object.entries(state).filter(([, v]) => v !== '');
+  /** The server writes the file, so it has every request of the day and not only the rows shown here. */
+  const csv = h('button', { class: 'btn', onclick: action(async () => {
+    await api('/session'); // or a sign-in that has ended would be saved as the file
+    h('a', { href: `/admin/logs.csv?${new URLSearchParams(chosen())}`, download: '' }).click();
+  }) });
   let typing;
   const text = (key, label) => h('input', { type: 'search', placeholder: label, 'aria-label': label, value: state[key], oninput: (e) => {
     state[key] = e.target.value.trim();
@@ -51,8 +59,7 @@ export default async function requests(view, { signal, query, go }) {
   } });
 
   view.append(pageTop(
-    pageHead('Requests', daySelect, h('button', { class: 'btn', onclick: () => download(`requests-${state.day || 'live'}.csv`, toCsv(rows.map((r) => ({
-      time: new Date(r.t).toLocaleString('en-IN'), api: r.api, store: r.store, status: r.status, code: r.code, message: r.message, detail: r.detail, rows: r.rows, ms: r.ms, params: r.params, app_key: r.key, ip: r.ip, request_id: r.id })))) }, 'Download CSV')),
+    pageHead('Requests', daySelect, csv),
     h('div', { class: 'filters' },
       segmented([['', 'All'], ['failed', pip('failed', 'Failed')], ['rejected', pip('rejected', 'Wrong request')], ['empty', pip('empty', 'No data')], ['ok', pip('ok', 'OK')]], state.outcome, (v) => { state.outcome = v; load().catch(fail); }, 'Result'),
       text('api', 'API name'), text('store', 'Store code'), text('q', 'Bill no, IP, request ID, error text'), clear)),
@@ -63,7 +70,8 @@ export default async function requests(view, { signal, query, go }) {
   async function load() {
     const mine = (seq += 1);
     clear.hidden = !(state.outcome || state.api || state.store || state.q || state.day);
-    const qs = new URLSearchParams(Object.entries({ ...state, limit: 300 }).filter(([, v]) => v !== ''));
+    const qs = new URLSearchParams([...chosen(), ['limit', LIMIT]]);
+    csv.textContent = state.day ? 'Download this day as CSV' : 'Download today as CSV';
     const d = await api(`/logs?${qs}`, { signal });
     if (mine !== seq) return;
     if (daySelect.options.length !== d.days.length + 1) {
@@ -89,7 +97,7 @@ export default async function requests(view, { signal, query, go }) {
     }));
     wrap.hidden = !rows.length;
     none.replaceChildren(rows.length ? '' : emptyState('No requests match', state.outcome === 'failed' ? 'Nothing has failed with these filters.' : 'Clear a filter or pick another day.'));
-    note.textContent = rows.length ? `Showing the latest ${num(rows.length)}. Click a row to see everything about it.` : '';
+    note.textContent = rows.length ? `${rows.length < LIMIT ? `Showing ${num(rows.length)}.` : `Showing the latest ${num(rows.length)}. The CSV has every request of the day that fits the filters.`} Click a row to see everything about it.` : '';
   }
   await load().catch(fail);
   poll(() => (state.day ? Promise.resolve() : load()), 4000, signal);

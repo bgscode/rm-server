@@ -17,7 +17,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::{DownloadEvent, NewWindowResponse, WebviewWindowBuilder};
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -34,6 +34,10 @@ pub struct App {
     wanted: AtomicBool,
     quitting: AtomicBool,
     status: Mutex<String>,
+    /// Why the server could not start, in words for the user
+    problem: Mutex<String>,
+    /// The message about it is on the screen
+    telling: AtomicBool,
     updates: updates::Updates,
 }
 
@@ -72,6 +76,34 @@ pub fn notify(app: &AppHandle, title: &str, body: &str) {
 
 /* Server */
 
+/// What the user should do about a server that does not start.
+fn explain(e: &std::io::Error, port: u16, env: &std::path::Path) -> (String, String) {
+    use std::io::ErrorKind::{AddrInUse, PermissionDenied};
+    let env = env.display();
+    match e.kind() {
+        AddrInUse | PermissionDenied => {
+            let airplay = if cfg!(target_os = "macos") && port == 5000 { " On a Mac this is often AirPlay Receiver: switch it off in System Settings, General, AirDrop & Handoff." } else { "" };
+            let why = if e.kind() == AddrInUse { "Another program on this computer is using it." } else { "This computer does not allow it. Another program may have reserved it." };
+            (
+                format!("port {port} is busy"),
+                format!("RM Server cannot start, because port {port} is not free. {why}{airplay}\n\nClose that program, or change PORT in this file:\n{env}\nWith a new port, every app must call the new one.\n\nRM Server keeps trying and starts by itself as soon as the port is free."),
+            )
+        }
+        _ => ("error, trying again".into(), format!("RM Server cannot start.\n\n{e}\n\nIt keeps trying. The logs folder in the tray menu has more details.")),
+    }
+}
+
+/// Show why the server is not running. One message at a time.
+fn tell_problem(app: &AppHandle) {
+    let state = app.state::<App>();
+    let text = state.problem.lock().unwrap().clone();
+    if text.is_empty() || state.telling.swap(true, SeqCst) {
+        return;
+    }
+    let app2 = app.clone();
+    app.dialog().message(text).title("RM Server").kind(MessageDialogKind::Error).show(move |_| app2.state::<App>().telling.store(false, SeqCst));
+}
+
 pub async fn start(app: &AppHandle) {
     let state = app.state::<App>();
     state.wanted.store(true, SeqCst);
@@ -79,10 +111,17 @@ pub async fn start(app: &AppHandle) {
     if server.is_some() {
         return;
     }
-    set_status(app, "starting");
+    let known = !state.problem.lock().unwrap().is_empty();
+    if !known {
+        set_status(app, "starting");
+    }
+    let mut problem = (String::new(), String::new());
     for _ in 0..8 {
-        match http::start(state.settings(), SEED).await {
+        let settings = state.settings();
+        let port = settings.port();
+        match http::start(settings, SEED).await {
             Ok(running) => {
+                state.problem.lock().unwrap().clear();
                 let bell = running.server.restart.clone();
                 *server = Some(running);
                 set_status(app, "running");
@@ -90,11 +129,20 @@ pub async fn start(app: &AppHandle) {
                 return;
             }
             // After an update the old one may still be letting go of the port.
-            Err(e) => log!("could not start: {e}"),
+            Err(e) => {
+                log!("could not start on port {port}: {e}");
+                problem = explain(&e, port, &state.data.join(".env"));
+            }
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    set_status(app, "error, trying again");
+    let (status, text) = problem;
+    set_status(app, &status);
+    // Told once, and again only if the reason changes. It stays in the tray menu.
+    let new = std::mem::replace(&mut *state.problem.lock().unwrap(), text.clone()) != text;
+    if new {
+        tell_problem(app);
+    }
 }
 
 /// New settings were saved in the admin screens.
@@ -190,6 +238,15 @@ async fn open_window(app: AppHandle, page: &str) {
         let _ = win.set_focus();
         if !page.is_empty() {
             let _ = win.eval(format!("location.hash = {}", json!(format!("#/{page}"))));
+        }
+        return;
+    }
+    // Another program may be answering on this port.
+    if app.state::<App>().server.lock().await.is_none() {
+        if app.state::<App>().wanted.load(SeqCst) {
+            tell_problem(&app);
+        } else {
+            notify(&app, "RM Server is stopped", "Choose Start in its menu first.");
         }
         return;
     }
@@ -521,6 +578,8 @@ fn main() {
                 wanted: AtomicBool::new(true),
                 quitting: AtomicBool::new(false),
                 status: Mutex::new("starting".into()),
+                problem: Default::default(),
+                telling: AtomicBool::new(false),
                 updates: Default::default(),
             });
             #[cfg(target_os = "macos")]

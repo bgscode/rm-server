@@ -1,11 +1,11 @@
 //! Runs an API for a request: parameters → store → SQL → JSON, with caching and sharing of identical reads.
-use crate::connections::{now_ms, Connection};
+use crate::connections::{current_stores, now_ms, Connection, List, Reason};
 use crate::db::Job;
 use crate::errors::{ApiError, Trace};
 use crate::http::{Ctx, Server};
 use crate::metrics::Record;
 use crate::params::{self, js_string, Input, Param, Resolved};
-use crate::registry::Api;
+use crate::registry::{on_all_stores, Api};
 use crate::rows::Rows;
 use crate::spool::{self, Piece};
 use axum::body::Body;
@@ -300,6 +300,13 @@ async fn one_store(srv: &Arc<Server>, ctx: &Ctx, w: Work) -> Result<(Arc<Payload
 /// A store an API runs on, or why it cannot.
 type Target = (String, Result<Arc<Connection>, ApiError>);
 
+/// For an API on all stores: the current ones, or those of the year the caller asked for.
+fn from_all(list: &List, r: &Resolved) -> Vec<Target> {
+    let year = r.fiscal_year.as_deref();
+    let stores = if year.is_some_and(|f| !f.trim().is_empty()) { list.to_vec() } else { current_stores(list) };
+    stores.into_iter().filter(|c| c.wanted(&r.store, year)).map(|c| (c.label(), Ok(c))).collect()
+}
+
 /// The connections of an API with its own list, narrowed to what the caller named.
 async fn targets(srv: &Arc<Server>, api: &Api, r: &Resolved) -> Result<Vec<Target>, ApiError> {
     if !api.read_only {
@@ -308,7 +315,15 @@ async fn targets(srv: &Arc<Server>, api: &Api, r: &Resolved) -> Result<Vec<Targe
     }
     let narrowed = !r.store.is_empty() || r.fiscal_year.is_some();
     let mut out: Vec<Target> = vec![];
-    for id in &api.stores {
+    if on_all_stores(&api.stores) {
+        out = from_all(&srv.catalog.all().await.map_err(|e| e.to_api("", &api.name))?, r);
+        if out.is_empty() {
+            // Perhaps a store that opened today
+            let again = srv.catalog.refresh(Reason::MissingStore).await.map_err(|e| e.to_api("", &api.name))?;
+            out = from_all(&again.list, r);
+        }
+    }
+    for id in api.stores.iter().filter(|_| !on_all_stores(&api.stores)) {
         match srv.catalog.resolve(id, None).await {
             Ok(c) if c.wanted(&r.store, r.fiscal_year.as_deref()) => out.push((c.label(), Ok(c))),
             Ok(_) => {}

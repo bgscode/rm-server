@@ -1,12 +1,12 @@
 //! Everything under /admin: the screens, and the calls they make.
-use crate::auth::{Auth, Lock};
-use crate::connections::{now_ms, Reason};
+use crate::auth::{Auth, Lock, Who};
+use crate::connections::{current_stores, now_ms, Reason};
 use crate::errors::ApiError;
 use crate::http::{json_response, read_json, text_response, Ctx, Server, VERSION};
 use crate::metrics::{is_day, local_day, Filter};
 use crate::options::{Backup, Checks};
 use crate::params::{js_string, truthy, Input, TOKENS, TYPES};
-use crate::registry::{check_many, main_key, store_ids, write_private, Api, METHODS};
+use crate::registry::{check_many, main_key, on_all_stores, store_ids, write_private, Api, METHODS};
 use crate::runner;
 use crate::settings::change_env;
 use crate::sql_text::{is_read_only, used_params};
@@ -94,16 +94,16 @@ fn unauthorized() -> Response {
 
 fn login(srv: &Server, ctx: &Ctx, body: &Value) -> Response {
     let sent = body["apiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).unwrap_or(ctx.api_key());
-    if !srv.auth.admin_matches(sent) {
+    let Some(who) = srv.auth.sign_in(body["name"].as_str().unwrap_or(""), sent) else {
         let Lock { blocked: wait, attempts_left } = srv.auth.failed(&ctx.ip);
         if let Some(sec) = wait {
             return blocked(sec);
         }
         let message = format!("Wrong key · {attempts_left} left");
         return json_response(401, &json!({ "error": "Unauthorized", "message": message, "attemptsLeft": attempts_left }));
-    }
+    };
     srv.auth.succeeded(&ctx.ip);
-    let (cookie, exp) = srv.auth.start_session(ctx.secure());
+    let (cookie, exp) = srv.auth.start_session(&who, ctx.secure());
     with_cookie(json_response(200, &json!({ "message": "Signed in", "expiresAt": iso(exp) })), &cookie)
 }
 
@@ -258,6 +258,18 @@ fn save_env(srv: &Server, body: &Value) -> Result<(), ApiError> {
     write_private(file, &change_env(&text, &changes)).map_err(|e| ApiError::new(500, "INTERNAL_ERROR", "Could not save the settings file").detail(e.to_string()))
 }
 
+/// Hash a new password, after checking that it is a good one.
+fn new_password(srv: &Server, text: &str) -> Result<String, ApiError> {
+    let new = text.trim();
+    if new.chars().count() < 8 {
+        return Err(ApiError::invalid("Use at least 8 letters or numbers"));
+    }
+    if srv.auth.key_matches(new) {
+        return Err(ApiError::invalid("The main API key cannot be the password: your apps know it"));
+    }
+    Ok(auth::hash_password(new))
+}
+
 async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, ApiError> {
     let path = ctx.path.strip_prefix("/admin").unwrap_or("").trim_matches('/');
     let parts: Vec<&str> = path.split('/').collect();
@@ -269,13 +281,13 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         ("POST", "logout") => return Ok(with_cookie(json_response(200, &json!({ "message": "Signed out" })), &Auth::end_session(ctx.secure()))),
         ("GET", "session") => {
             return Ok(match srv.auth.session(ctx.header("cookie")) {
-                Some(exp) => json_response(200, &json!({ "ok": true, "expiresAt": iso(exp) })),
+                Some((exp, who)) => json_response(200, &json!({ "ok": true, "expiresAt": iso(exp), "name": who.name, "admin": who.is_admin() })),
                 None => unauthorized(),
             })
         }
         ("GET", "lock") => {
             let l = srv.auth.lock_state(&ctx.ip);
-            return ok(json!({ "blocked": l.blocked.is_some(), "retryAfterSec": l.blocked.unwrap_or(0), "attemptsLeft": l.attempts_left, "passwordSet": srv.auth.has_password() }));
+            return ok(json!({ "blocked": l.blocked.is_some(), "retryAfterSec": l.blocked.unwrap_or(0), "attemptsLeft": l.attempts_left, "passwordSet": srv.auth.has_password(), "people": srv.auth.has_users() }));
         }
         _ => {}
     }
@@ -292,7 +304,8 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         let body = read_json(ctx, body, 64 * 1024).await?;
         return Ok(login(srv, ctx, &body));
     }
-    if srv.auth.session(ctx.header("cookie")).is_none() {
+    let signed_in = srv.auth.session(ctx.header("cookie")).map(|(_, who)| who);
+    if signed_in.is_none() {
         let key = ctx.api_key();
         if key.is_empty() {
             return Ok(unauthorized());
@@ -302,6 +315,8 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         }
         srv.auth.succeeded(&ctx.ip);
     }
+    let who = signed_in.unwrap_or_else(Who::admin);
+    let by = who.name.as_str();
 
     // Imports can carry many APIs.
     let body = read_json(ctx, body, 10 * 1024 * 1024).await?;
@@ -319,9 +334,9 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         })),
         ("GET", ["apis", id]) => ok(json!({ "message": "OK", "data": with_endpoints(reg.get(id)?) })),
         ("POST", ["apis"]) => Ok(json_response(201, &json!({ "message": "API created", "data": with_endpoints(reg.create(input)?) }))),
-        ("PUT", ["apis", id]) => ok(json!({ "message": "API updated", "data": with_endpoints(reg.update(id, input)?) })),
+        ("PUT", ["apis", id]) => ok(json!({ "message": "API updated", "data": with_endpoints(reg.update(id, input, by)?) })),
         ("DELETE", ["apis", id]) => {
-            reg.remove(id)?;
+            reg.remove(id, by)?;
             ok(json!({ "message": "API deleted" }))
         }
         ("POST", ["apis", id, "move"]) => ok(json!({ "message": "API moved", "data": with_endpoints(reg.move_api(id, &text("folder"))?) })),
@@ -347,7 +362,8 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             }
             let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "test".into());
             let timeout_ms = text("timeoutMs").parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| n as u64);
-            let keep = if stores.is_empty() { TEST_ROWS } else { (TEST_ROWS_MANY / stores.len()).max(20) };
+            let count = if on_all_stores(&stores) { current_stores(&srv.catalog.all().await.unwrap_or_default()).len() } else { stores.len() };
+            let keep = if stores.is_empty() { TEST_ROWS } else { (TEST_ROWS_MANY / count.max(1)).max(20) };
             let api = Api { name, sql, read_only, timeout_ms, stores, ..Default::default() };
             let answer = runner::test(srv, api, &body["params"], &body["values"], keep).await;
             Ok(text_response(200, "application/json; charset=utf-8", answer))
@@ -362,7 +378,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         }
         ("POST", ["import"]) => {
             let list = body.as_array().or_else(|| body["apis"].as_array());
-            let (added, updated) = reg.import(list.map_or(&[], |l| l))?;
+            let (added, updated) = reg.import(list.map_or(&[], |l| l), by)?;
             let keys = srv.options.import_keys(&body["keys"])?;
             ok(json!({ "message": "Imported", "added": added, "updated": updated, "keys": keys }))
         }
@@ -371,7 +387,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             let rows: Vec<Value> = reg.history().into_iter().filter(|h| api.is_empty() || h["api"]["id"] == api.as_str()).collect();
             ok(json!({ "data": rows }))
         }
-        ("POST", ["history", id, "restore"]) => ok(json!({ "message": "Restored", "data": with_endpoints(reg.restore(id)?) })),
+        ("POST", ["history", id, "restore"]) => ok(json!({ "message": "Restored", "data": with_endpoints(reg.restore(id, by)?) })),
 
         /* Keys */
         ("GET", ["keys"]) => ok(json!({
@@ -397,24 +413,47 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             ok(json!({ "message": "Key deleted" }))
         }
         ("POST", ["password"]) => {
-            if !srv.auth.admin_matches(text("current").trim()) {
+            if !srv.auth.own_password(&who, text("current").trim()) {
                 return Ok(srv.auth.failed(&ctx.ip).blocked.map_or_else(|| json_response(400, &json!({ "message": "The present password is wrong" })), blocked));
             }
-            let new = text("password").trim().to_string();
-            if new.chars().count() < 8 {
-                return Err(ApiError::invalid("Use at least 8 letters or numbers"));
+            let hash = new_password(srv, &text("password"))?;
+            if let Some(id) = &who.id {
+                srv.options.set_user_password(id, hash)?;
+                srv.auth.set_users(srv.options.get().users.clone());
+            } else {
+                srv.options.change(|d| {
+                    d.admin_password = Some(hash.clone());
+                    Ok(())
+                })?;
+                srv.auth.set_password(Some(hash));
             }
-            if srv.auth.key_matches(&new) {
-                return Err(ApiError::invalid("The main API key cannot be the password: your apps know it"));
-            }
-            let hash = auth::hash_password(&new);
-            srv.options.change(|d| {
-                d.admin_password = Some(hash.clone());
-                Ok(())
-            })?;
-            srv.auth.set_password(Some(hash));
-            let (cookie, _) = srv.auth.start_session(ctx.secure());
+            let (cookie, _) = srv.auth.start_session(&who, ctx.secure());
             Ok(with_cookie(json_response(200, &json!({ "message": "Password saved" })), &cookie))
+        }
+
+        /* People */
+        ("GET", ["users"]) => ok(json!({
+            "data": srv.options.get().users.iter().map(|u| u.public()).collect::<Vec<_>>(), "name": by, "admin": who.is_admin(),
+        })),
+        (_, ["users", ..]) if !who.is_admin() => Err(ApiError::new(403, "ADMIN_ONLY", "Only the admin can add or remove people")),
+        ("POST", ["users"]) => {
+            // Until then every app that has the main key could sign in as the admin.
+            if !srv.auth.has_password() {
+                return Err(ApiError::invalid("Set the admin password first"));
+            }
+            let user = srv.options.add_user(&text("name"), new_password(srv, &text("password"))?)?;
+            srv.auth.set_users(srv.options.get().users.clone());
+            Ok(json_response(201, &json!({ "data": user.public() })))
+        }
+        ("PUT", ["users", id]) => {
+            srv.options.set_user_password(id, new_password(srv, &text("password"))?)?;
+            srv.auth.set_users(srv.options.get().users.clone());
+            ok(json!({ "message": "Password saved" }))
+        }
+        ("DELETE", ["users", id]) => {
+            srv.options.remove_user(id)?;
+            srv.auth.set_users(srv.options.get().users.clone());
+            ok(json!({ "message": "Removed" }))
         }
 
         /* Settings */
@@ -477,7 +516,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         }
 
         ("GET", ["overview"]) => {
-            let hours = q("hours").parse().ok().filter(|h| [1, 6, 24].contains(h)).unwrap_or(1);
+            let hours = q("hours").parse().ok().filter(|h| [1, 6, 24, 168].contains(h)).unwrap_or(1);
             let mut out = srv.metrics.overview(hours);
             out.insert("live".into(), json!(srv.metrics.search(&Filter::default(), "", 120).iter().map(|r| &**r).collect::<Vec<_>>()));
             out.insert("storesDown".into(), json!(down_list(srv).await));
@@ -497,6 +536,24 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             let me = srv.clone();
             let (rows, days) = blocking(move || (me.metrics.search(&filter, &day, limit), me.metrics.days())).await?;
             ok(json!({ "data": rows.iter().map(|r| &**r).collect::<Vec<_>>(), "days": days }))
+        }
+        // Everything of one day, today when none is given
+        ("GET", ["logs.csv"]) => {
+            let day = Some(q("day")).filter(|d| !d.is_empty()).unwrap_or_else(|| local_day(now_ms()));
+            if !is_day(&day) {
+                return Err(ApiError::invalid("day must be YYYY-MM-DD"));
+            }
+            let filter = Filter { outcome: q("outcome"), api: q("api"), store: q("store"), q: q("q") };
+            let name = format!("attachment; filename=\"requests-{day}.csv\"");
+            let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(4);
+            let me = srv.clone();
+            tokio::task::spawn_blocking(move || me.metrics.csv(&filter, &day, |text| tx.blocking_send(text).is_ok()));
+            let pieces = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx).map(|t| t.map(Ok::<_, std::convert::Infallible>)));
+            let mut res = text_response(200, "text/csv; charset=utf-8", Body::from_stream(pieces));
+            if let Ok(v) = HeaderValue::from_str(&name) {
+                res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
+            }
+            Ok(res)
         }
         ("GET", ["logs", id]) => {
             let day = Some(q("day")).filter(|d| is_day(d)).unwrap_or_else(|| local_day(now_ms()));
