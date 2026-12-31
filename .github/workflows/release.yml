@@ -11,6 +11,11 @@ on:
 permissions:
   contents: read
 
+# A newer push replaces the build that is still running. Releases are never cut short.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 env:
   TAURI_CLI: '2'
   # Installed apps only accept updates signed with this key.
@@ -25,11 +30,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
+      # Libraries are compiled once and kept, until Cargo.lock changes.
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
       - run: cargo test --workspace --release
-      - run: npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
-      - run: ./scripts/collect.sh out
+      - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
+      - run: rm -rf out && ./scripts/collect.sh out
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: Build an old version for the test
         run: rm -rf target/release/bundle && ./scripts/build-old.sh --bundles nsis && cp target/release/bundle/nsis/*-setup.exe old.exe
       - name: Replace the previous app, then update by itself, on real Windows
@@ -42,19 +63,36 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 60
     env:
+      MACOSX_DEPLOYMENT_TARGET: '11.0' # the same for tests and app, so libraries are shared
       BUNDLE: target/universal-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Libraries are compiled once and kept, until Cargo.lock changes.
+      - uses: actions/cache/restore@v4
+        id: cache
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
-      - run: cargo test --workspace
-      - run: npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
-      - run: ./scripts/collect.sh out
+      - run: cargo test --workspace --release --target aarch64-apple-darwin
+      - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
+      - run: rm -rf out && ./scripts/collect.sh out
+      - uses: actions/cache/save@v4
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - name: An old version must update itself to this one
         run: |
-          ./scripts/build-old.sh --bundles app
-          ./scripts/test-mac-update.sh "target/release/bundle/macos/RM Server.app" out
+          ./scripts/build-old.sh --bundles app --target aarch64-apple-darwin
+          ./scripts/test-mac-update.sh "target/aarch64-apple-darwin/release/bundle/macos/RM Server.app" out
       - uses: actions/upload-artifact@v4
         with: { name: 'mac${{ steps.key.outputs.kind }}', path: out/RM-Server-*, if-no-files-found: error }
 

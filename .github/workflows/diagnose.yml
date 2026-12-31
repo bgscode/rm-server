@@ -1,0 +1,35 @@
+name: Diagnose 2.1.0 installer
+on:
+  push:
+    branches: [rust]
+    paths: ['.github/workflows/diagnose.yml']
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix: { os: [windows-latest, windows-2022] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - shell: pwsh
+        run: |
+          $url = 'https://github.com/bgscode/rm-server/releases/download/v2.1.0/RM-Server-Setup-2.1.0.exe'
+          $a = "$env:TEMP\RM-Server-Setup-2.1.0.exe"; Invoke-WebRequest $url -OutFile $a
+          New-Item -ItemType Directory dist -Force | Out-Null
+          Copy-Item $a old-electron.exe; Copy-Item $a dist\RM-Server-Setup-2.1.0.exe
+          $out = @("sha256 $((Get-FileHash $a).Hash) os $([Environment]::OSVersion.Version)")
+          foreach ($f in (Resolve-Path old-electron.exe).Path, $a, (Resolve-Path dist\RM-Server-Setup-2.1.0.exe).Path, $a) {
+            $t = Get-Date
+            $p = Start-Process $f -ArgumentList '/S' -PassThru
+            $done = $p.WaitForExit(90000)
+            $code = if ($done) { $p.ExitCode } else { $p.Kill(); 'timeout' }
+            $exe = Test-Path "$env:LOCALAPPDATA\Programs\RM Server\RM Server.exe"
+            $line = "$f -> $code after $([int]((Get-Date) - $t).TotalSeconds)s, app installed: $exe"
+            if ($code -ne 0) {
+              Start-Sleep 4
+              $e = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $t } -MaxEvents 1 -ErrorAction SilentlyContinue
+              $line += " | " + (($e.Message -split "`r?`n") -join ' ')
+            }
+            $out += $line
+          }
+          Write-Host "::notice::$($out -join '%0A')"
