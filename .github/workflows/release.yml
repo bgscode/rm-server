@@ -1,13 +1,10 @@
 name: Release
 
 # Runs when a version tag is pushed (scripts/release.sh), or by hand from the Actions tab.
-# From a branch it builds, tests, and puts the installers on the "rust-test" pre-release. Installed apps ignore that one.
+# By hand it builds, tests, and puts the installers on the "rust-test" pre-release. Installed apps ignore that one.
 on:
   push:
     tags: ['v*']
-    # Not main yet: installed test builds only accept updates signed with the key in the cache of the rust branch.
-    # Once TAURI_SIGNING_PRIVATE_KEY is set and one more rust build has moved them to real releases, use main here.
-    branches: [rust]
   workflow_dispatch:
 
 permissions:
