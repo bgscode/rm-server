@@ -1,0 +1,21 @@
+name: Libraries
+description: Brings back the libraries compiled earlier. They change with the lock file, the compiler or the build settings.
+inputs:
+  prefix: { description: Start of the cache key, required: false, default: '' }
+outputs:
+  hit: { description: '"true" when everything was there', value: '${{ steps.cache.outputs.cache-hit }}' }
+  key: { description: Key to save under, value: '${{ steps.cache.outputs.cache-primary-key }}' }
+runs:
+  using: composite
+  steps:
+    - id: libs
+      shell: bash
+      run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@v4
+      id: cache
+      with:
+        path: |
+          ~/.cargo/registry
+          target
+        key: ${{ inputs.prefix }}${{ runner.os }}-${{ steps.libs.outputs.key }}
+        restore-keys: ${{ inputs.prefix }}${{ runner.os }}-
