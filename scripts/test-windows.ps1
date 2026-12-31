@@ -26,8 +26,19 @@ function Install($file) {
 }
 
 # 1. A PC with the previous kind of app (2.1.0), its keys in the install folder as in 1.x, and running.
-Invoke-WebRequest https://github.com/bgscode/rm-server/releases/download/v2.1.0/RM-Server-Setup-2.1.0.exe -OutFile old-electron.exe
-Install (Resolve-Path old-electron.exe).Path
+$previous = Join-Path $env:TEMP 'RM-Server-Setup-2.1.0.exe'
+Invoke-WebRequest https://github.com/bgscode/rm-server/releases/download/v2.1.0/RM-Server-Setup-2.1.0.exe -OutFile $previous
+Write-Host "::notice::2.1.0 installer: $((Get-Item $previous).Length) bytes, sha256 $((Get-FileHash $previous).Hash)"
+for ($try = 1; ; $try++) {
+  try { Install $previous; break } catch {
+    # This is the already published installer, not the one being tested. Say what happened, then try again.
+    $crash = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -MaxEvents 1 -ErrorAction SilentlyContinue
+    Write-Host "::warning::Try ${try}: $_. $(($crash.Message -split "`r?`n") -join ' ')"
+    if ($try -eq 3) { throw "The 2.1.0 installer failed $try times" }
+    Start-Sleep 5
+  }
+}
+Write-Host "::notice::2.1.0 installed on try $try"
 "PORT=5000`nRM_API_KEY=ci-key`nYONOLIGHT_API_URL=http://127.0.0.1:9/`nYONOLIGHT_API_KEY=ci-yono" |
   Set-Content "$electron/resources/.env" -Encoding ascii
 Start-Process "$electron/RM Server.exe" '--hidden'
