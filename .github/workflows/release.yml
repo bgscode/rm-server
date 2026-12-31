@@ -41,11 +41,11 @@ jobs:
           restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
-      - run: cargo test --workspace --release
+      - run: REPEAT=20 ./scripts/test.sh --workspace --release
       - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
       - run: rm -rf out && ./scripts/collect.sh out
       - uses: actions/cache/save@v4
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: |
             ~/.cargo/registry
@@ -79,11 +79,11 @@ jobs:
           restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
-      - run: cargo test --workspace --release --target aarch64-apple-darwin
+      - run: ./scripts/test.sh --workspace --release --target aarch64-apple-darwin
       - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
       - run: rm -rf out && ./scripts/collect.sh out
       - uses: actions/cache/save@v4
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.cache.outputs.cache-hit != 'true' }}
         with:
           path: |
             ~/.cargo/registry

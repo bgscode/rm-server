@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const RESERVED: [&str; 4] = ["health", "admin", "api", "favicon.ico"];
 pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
@@ -193,7 +193,7 @@ fn with_options_off(input: &Json) -> Json {
 struct State {
     apis: Vec<Json>,
     by_name: Arc<HashMap<String, Arc<Api>>>,
-    mtime: Option<SystemTime>,
+    stamp: Option<(SystemTime, u64)>,
 }
 
 pub struct Registry {
@@ -203,8 +203,18 @@ pub struct Registry {
 
 fn write_safely(file: &Path, text: &str) -> std::io::Result<()> {
     let tmp = PathBuf::from(format!("{}.tmp", file.display()));
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, file)
+    // On Windows an antivirus or backup program may hold a file for a moment.
+    let patient = |work: &dyn Fn() -> std::io::Result<()>| {
+        for _ in 0..20 {
+            match work() {
+                Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) => std::thread::sleep(Duration::from_millis(25)),
+                done => return done,
+            }
+        }
+        work()
+    };
+    patient(&|| std::fs::write(&tmp, text))?;
+    patient(&|| std::fs::rename(&tmp, file))
 }
 
 fn read_apis(file: &Path) -> Option<Vec<Json>> {
@@ -220,8 +230,10 @@ fn read_apis(file: &Path) -> Option<Vec<Json>> {
     Some(list.iter().filter_map(|a| a.as_object().cloned()).collect())
 }
 
-fn mtime(file: &Path) -> Option<SystemTime> {
-    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+/// Changes when the file does. The size too, as Windows gives two quick saves the same time.
+fn stamp(file: &Path) -> Option<(SystemTime, u64)> {
+    let m = std::fs::metadata(file).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 impl State {
@@ -306,7 +318,7 @@ impl Registry {
                 vec![]
             }
         });
-        let mut state = State { apis, mtime: mtime(&file), ..Default::default() };
+        let mut state = State { apis, stamp: stamp(&file), ..Default::default() };
         state.index();
         Registry { file, state: Mutex::new(state) }
     }
@@ -318,9 +330,9 @@ impl Registry {
     /// Lock, after picking up any edit made by hand in apis.json.
     fn fresh(&self) -> MutexGuard<'_, State> {
         let mut s = self.lock();
-        let on_disk = mtime(&self.file);
-        if on_disk.is_some() && on_disk != s.mtime {
-            s.mtime = on_disk;
+        let on_disk = stamp(&self.file);
+        if on_disk.is_some() && on_disk != s.stamp {
+            s.stamp = on_disk;
             if let Some(apis) = read_apis(&self.file) {
                 s.apis = apis;
                 s.index();
@@ -341,7 +353,7 @@ impl Registry {
         write_safely(&self.file, &text)
             .map_err(|e| ApiError::new(500, "INTERNAL_ERROR", "Could not save apis.json").detail(e.to_string()))?;
         s.apis = apis;
-        s.mtime = mtime(&self.file);
+        s.stamp = stamp(&self.file);
         s.index();
         Ok(())
     }
