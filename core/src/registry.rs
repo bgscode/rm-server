@@ -1,0 +1,649 @@
+//! The APIs people made, kept in apis.json. Unknown fields in the file are preserved.
+use crate::errors::ApiError;
+use crate::log;
+use crate::params::{js_string, truthy, Param, TYPES};
+use crate::sql_text::is_read_only;
+use regex::Regex;
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+const RESERVED: [&str; 4] = ["health", "admin", "api", "favicon.ico"];
+pub const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+/// What an API answers to when no request type was chosen for it.
+pub const DEFAULT_METHODS: [&str; 2] = ["GET", "POST"];
+const HISTORY_LIMIT: usize = 200;
+
+type Json = Map<String, Value>;
+
+/// An API ready to run.
+#[derive(Clone, Default)]
+pub struct Api {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub sql: String,
+    pub params: Vec<Param>,
+    /// Empty means not limited
+    pub methods: Vec<String>,
+    pub cache_seconds: u64,
+    pub timeout_ms: Option<u64>,
+    pub updated_at: String,
+    pub read_only: bool,
+}
+
+impl Api {
+    pub fn from_json(a: &Json) -> Api {
+        let text = |k: &str| a.get(k).and_then(js_string).unwrap_or_default();
+        let num = |k: &str| a.get(k).and_then(Value::as_f64).filter(|n| *n > 0.0).map(|n| n as u64);
+        let sql = text("sql");
+        Api {
+            id: text("id"),
+            name: text("name"),
+            enabled: a.get("enabled") != Some(&Value::Bool(false)),
+            params: a.get("params").and_then(Value::as_array).map_or(vec![], |p| p.iter().map(Param::from_json).collect()),
+            methods: a.get("methods").and_then(Value::as_array).map_or(vec![], |m| m.iter().filter_map(js_string).collect()),
+            cache_seconds: num("cacheSeconds").unwrap_or(0),
+            timeout_ms: num("timeoutMs"),
+            updated_at: text("updatedAt"),
+            read_only: is_read_only(&sql),
+            sql,
+        }
+    }
+}
+
+fn str_of<'a>(a: &'a Json, key: &str) -> &'a str {
+    a.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+pub fn normalize_name(name: &str) -> String {
+    static BAD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[^a-z0-9/_-]").unwrap());
+    static SLASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/+").unwrap());
+    static DASHES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"-+").unwrap());
+    let n = name.trim().to_lowercase().replace('\\', "/");
+    let n = SLASHES.replace_all(n.trim_matches('/'), "/").into_owned();
+    let n = BAD.replace_all(&n, "-").into_owned();
+    DASHES.replace_all(&n, "-").into_owned()
+}
+
+fn valid_name(name: &str) -> Result<String, ApiError> {
+    let n = normalize_name(name);
+    if n.is_empty() {
+        return Err(ApiError::invalid("name is required"));
+    }
+    if n.len() > 80 {
+        return Err(ApiError::invalid("name too long"));
+    }
+    if RESERVED.contains(&n.split('/').next().unwrap_or("")) {
+        return Err(ApiError::invalid(format!("name \"{n}\" is reserved")));
+    }
+    if !n.starts_with(|c: char| c.is_ascii_alphanumeric()) {
+        return Err(ApiError::invalid("name must be slug like audit-item or matka/customer-info"));
+    }
+    Ok(n)
+}
+
+pub fn valid_param_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+pub fn clean_params(params: Option<&Value>) -> Result<Value, ApiError> {
+    let mut seen = HashSet::new();
+    let mut out = vec![];
+    for p in params.and_then(Value::as_array).into_iter().flatten() {
+        let name = p.get("name").and_then(js_string).unwrap_or_default();
+        let name = name.trim().trim_start_matches('@').to_string();
+        if !valid_param_name(&name) {
+            return Err(ApiError::invalid(format!("Parameter name \"{name}\" can only use letters, numbers and _")));
+        }
+        if !seen.insert(name.to_lowercase()) {
+            return Err(ApiError::invalid(format!("Parameter \"{name}\" is listed twice")));
+        }
+        let wanted = p.get("type").and_then(js_string).filter(|t| !t.is_empty()).unwrap_or_else(|| "string".into());
+        let Some(kind) = TYPES.iter().find(|t| t.eq_ignore_ascii_case(&wanted)) else {
+            return Err(ApiError::invalid(format!("Parameter \"{name}\" has unknown type \"{wanted}\"")));
+        };
+        let mut clean = p.as_object().cloned().unwrap_or_default();
+        clean.insert("name".into(), json!(name));
+        clean.insert("type".into(), json!(kind));
+        out.push(Value::Object(clean));
+    }
+    Ok(Value::Array(out))
+}
+
+fn limit(value: Option<&Value>, max: u64, label: &str) -> Result<Option<Value>, ApiError> {
+    let Some(text) = value.and_then(js_string).filter(|t| !t.trim().is_empty()) else { return Ok(None) };
+    match text.trim().parse::<f64>() {
+        Ok(0.0) => Ok(None),
+        Ok(n) if n.fract() == 0.0 && n > 0.0 && n <= max as f64 => Ok(Some(json!(n as u64))),
+        _ => Err(ApiError::invalid(format!("{label} must be a whole number from 0 to {max}"))),
+    }
+}
+
+/// Request types this API is limited to; none means not limited.
+fn clean_methods(methods: Option<&Value>) -> Result<Option<Value>, ApiError> {
+    let list = match methods {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Array(list)) => list,
+        _ => return Err(ApiError::invalid("Request types must be a list like [\"GET\"]")),
+    };
+    let wanted: Vec<String> = list.iter().map(|m| js_string(m).unwrap_or_default().trim().to_uppercase()).collect();
+    if let Some(unknown) = wanted.iter().find(|m| !METHODS.contains(&m.as_str())) {
+        return Err(ApiError::invalid(format!("Unknown request type \"{unknown}\". Use {}", METHODS.join(", "))));
+    }
+    let kept: Vec<&str> = METHODS.into_iter().filter(|m| wanted.iter().any(|w| w == m)).collect();
+    Ok((!kept.is_empty()).then(|| json!(kept)))
+}
+
+/// "Sales / Bills/" → "Sales/Bills". A slash puts a folder inside another. Empty means none.
+fn clean_folder(folder: &str) -> Result<String, ApiError> {
+    let clean = folder.split('/').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("/");
+    if clean.chars().count() > 120 {
+        return Err(ApiError::invalid("Folder name is too long"));
+    }
+    Ok(clean)
+}
+
+/// Without a chosen folder, matka/customer-info sits in "matka".
+fn name_folder(api: &Json) -> String {
+    str_of(api, "name").rsplit_once('/').map_or(String::new(), |(f, _)| f.to_string())
+}
+fn folder_of(api: &Json) -> String {
+    clean_folder(str_of(api, "group")).ok().filter(|f| !f.is_empty()).unwrap_or_else(|| name_folder(api))
+}
+fn inside(folder: &str, parent: &str) -> bool {
+    folder.strip_prefix(parent).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn put(api: &mut Json, key: &str, value: Option<Value>) {
+    match value {
+        Some(v) => api.insert(key.into(), v),
+        None => api.shift_remove(key),
+    };
+}
+
+/// Fields shared by create, update and import.
+fn put_options(api: &mut Json, input: &Json) -> Result<(), ApiError> {
+    put(api, "cacheSeconds", limit(input.get("cacheSeconds"), 86400, "Cache seconds")?);
+    put(api, "timeoutMs", limit(input.get("timeoutMs"), 600_000, "Time limit")?);
+    let folder = clean_folder(&input.get("group").and_then(js_string).unwrap_or_default())?;
+    put(api, "group", (!folder.is_empty()).then(|| json!(folder)));
+    put(api, "methods", clean_methods(input.get("methods"))?);
+    Ok(())
+}
+
+fn now() -> Value {
+    json!(chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
+}
+fn new_id() -> Value {
+    json!(uuid::Uuid::new_v4().to_string())
+}
+
+/// Keys missing from a backup or an old version mean "off", not "keep the present value".
+fn with_options_off(input: &Json) -> Json {
+    let mut all: Json = ["cacheSeconds", "timeoutMs", "group", "methods"].map(|k| (k.to_string(), Value::Null)).into_iter().collect();
+    all.extend(input.clone());
+    all
+}
+
+#[derive(Default)]
+struct State {
+    apis: Vec<Json>,
+    by_name: Arc<HashMap<String, Arc<Api>>>,
+    mtime: Option<SystemTime>,
+}
+
+pub struct Registry {
+    pub file: PathBuf,
+    state: Mutex<State>,
+}
+
+fn write_safely(file: &Path, text: &str) -> std::io::Result<()> {
+    let tmp = PathBuf::from(format!("{}.tmp", file.display()));
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, file)
+}
+
+fn read_apis(file: &Path) -> Option<Vec<Json>> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let parsed: Value = match serde_json::from_str(text.trim_start_matches('\u{feff}')) {
+        Ok(v) => v,
+        Err(e) => {
+            log!("Failed to read {}: {e}", file.display());
+            return None;
+        }
+    };
+    let list = parsed.as_array().or_else(|| parsed.get("apis")?.as_array())?;
+    Some(list.iter().filter_map(|a| a.as_object().cloned()).collect())
+}
+
+fn mtime(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).and_then(|m| m.modified()).ok()
+}
+
+impl State {
+    fn index(&mut self) {
+        self.by_name = Arc::new(self.apis.iter().map(|a| (str_of(a, "name").to_string(), Arc::new(Api::from_json(a)))).collect());
+    }
+
+    fn position(&self, id: &str) -> Result<usize, ApiError> {
+        self.apis.iter().position(|a| str_of(a, "id") == id).ok_or_else(|| ApiError::not_found("API not found"))
+    }
+
+    fn check_name(&self, name: Option<&Value>, except: Option<&str>) -> Result<String, ApiError> {
+        let name = valid_name(&name.and_then(js_string).unwrap_or_default())?;
+        if self.apis.iter().any(|a| str_of(a, "name") == name && Some(str_of(a, "id")) != except) {
+            return Err(ApiError::conflict(format!("API already exists: {name}")));
+        }
+        Ok(name)
+    }
+
+    fn build(&self, input: &Json) -> Result<Json, ApiError> {
+        let sql = input.get("sql").and_then(js_string).filter(|s| !s.trim().is_empty());
+        let sql = sql.ok_or_else(|| ApiError::invalid("sql is required"))?;
+        let mut api = Json::new();
+        api.insert("id".into(), new_id());
+        api.insert("name".into(), json!(self.check_name(input.get("name"), None)?));
+        api.insert("description".into(), json!(input.get("description").and_then(js_string).unwrap_or_default().trim()));
+        api.insert("method".into(), json!("GET"));
+        api.insert("enabled".into(), json!(input.get("enabled") != Some(&Value::Bool(false))));
+        api.insert("sql".into(), json!(sql));
+        api.insert("params".into(), clean_params(input.get("params"))?);
+        put_options(&mut api, input)?;
+        let at = now();
+        api.insert("createdAt".into(), at.clone());
+        api.insert("updatedAt".into(), at);
+        Ok(api)
+    }
+
+    fn merged(&self, current: &Json, input: &Json) -> Result<Json, ApiError> {
+        let sent = |k: &str| input.get(k).filter(|v| !v.is_null());
+        let mut api = current.clone();
+        if let Some(sql) = sent("sql").and_then(js_string) {
+            if sql.trim().is_empty() {
+                return Err(ApiError::invalid("sql is required"));
+            }
+            api.insert("sql".into(), json!(sql));
+        }
+        if let Some(name) = sent("name") {
+            api.insert("name".into(), json!(self.check_name(Some(name), Some(str_of(current, "id")))?));
+        }
+        if let Some(d) = sent("description").and_then(js_string) {
+            api.insert("description".into(), json!(d.trim()));
+        }
+        if let Some(e) = sent("enabled") {
+            api.insert("enabled".into(), json!(truthy(e)));
+        }
+        if let Some(p) = sent("params") {
+            api.insert("params".into(), clean_params(Some(p))?);
+        }
+        let mut options = current.clone();
+        options.extend(input.clone());
+        put_options(&mut api, &options)?;
+        api.insert("updatedAt".into(), now());
+        Ok(api)
+    }
+}
+
+impl Registry {
+    pub fn open(file: PathBuf, seed: &str) -> Registry {
+        let _ = std::fs::create_dir_all(file.parent().unwrap_or(Path::new(".")));
+        if !file.exists() {
+            let _ = std::fs::write(&file, seed);
+        }
+        let backup = PathBuf::from(format!("{}.bak", file.display()));
+        let apis = read_apis(&file).unwrap_or_else(|| match read_apis(&backup) {
+            Some(list) => {
+                log!("apis.json unreadable: restored from backup");
+                let _ = std::fs::copy(&backup, &file);
+                list
+            }
+            None => {
+                log!("Failed to read apis.json; leaving the file on disk unchanged");
+                vec![]
+            }
+        });
+        let mut state = State { apis, mtime: mtime(&file), ..Default::default() };
+        state.index();
+        Registry { file, state: Mutex::new(state) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Lock, after picking up any edit made by hand in apis.json.
+    fn fresh(&self) -> MutexGuard<'_, State> {
+        let mut s = self.lock();
+        let on_disk = mtime(&self.file);
+        if on_disk.is_some() && on_disk != s.mtime {
+            s.mtime = on_disk;
+            if let Some(apis) = read_apis(&self.file) {
+                s.apis = apis;
+                s.index();
+            }
+        }
+        s
+    }
+
+    pub fn reload_if_changed(&self) {
+        drop(self.fresh());
+    }
+
+    fn save(&self, s: &mut State, apis: Vec<Json>) -> Result<(), ApiError> {
+        let text = format!("{}\n", serde_json::to_string_pretty(&apis).unwrap_or_default());
+        if self.file.exists() {
+            let _ = std::fs::copy(&self.file, format!("{}.bak", self.file.display()));
+        }
+        write_safely(&self.file, &text)
+            .map_err(|e| ApiError::new(500, "INTERNAL_ERROR", "Could not save apis.json").detail(e.to_string()))?;
+        s.apis = apis;
+        s.mtime = mtime(&self.file);
+        s.index();
+        Ok(())
+    }
+
+    pub fn list(&self) -> Vec<Json> {
+        self.lock().apis.clone()
+    }
+
+    pub fn live_names(&self) -> Vec<String> {
+        self.lock().by_name.values().filter(|a| a.enabled).map(|a| a.name.clone()).collect()
+    }
+
+    pub fn get(&self, id: &str) -> Result<Json, ApiError> {
+        let s = self.lock();
+        s.position(id).map(|i| s.apis[i].clone())
+    }
+
+    /// Includes switched-off APIs, so callers can say why nothing ran.
+    pub fn find(&self, name: &str) -> Option<Arc<Api>> {
+        let index = self.lock().by_name.clone();
+        index.get(&normalize_name(name)).cloned()
+    }
+
+    pub fn create(&self, input: &Json) -> Result<Json, ApiError> {
+        let mut s = self.fresh();
+        let api = s.build(input)?;
+        let mut apis = s.apis.clone();
+        apis.push(api.clone());
+        self.save(&mut s, apis)?;
+        Ok(api)
+    }
+
+    pub fn update(&self, id: &str, input: &Json) -> Result<Json, ApiError> {
+        let mut s = self.fresh();
+        let i = s.position(id)?;
+        let updated = s.merged(&s.apis[i], input)?;
+        self.remember("changed", [&s.apis[i]]);
+        let mut apis = s.apis.clone();
+        apis[i] = updated.clone();
+        self.save(&mut s, apis)?;
+        Ok(updated)
+    }
+
+    pub fn remove(&self, id: &str) -> Result<(), ApiError> {
+        let mut s = self.fresh();
+        let i = s.position(id)?;
+        self.remember("deleted", [&s.apis[i]]);
+        let mut apis = s.apis.clone();
+        apis.remove(i);
+        self.save(&mut s, apis)
+    }
+
+    /// Add new APIs and update same-named ones. Nothing is saved if any entry is invalid.
+    pub fn import(&self, list: &[Value]) -> Result<(usize, usize), ApiError> {
+        if list.is_empty() {
+            return Err(ApiError::invalid("The file has no APIs in it"));
+        }
+        let mut s = self.fresh();
+        let mut draft = State { apis: s.apis.clone(), ..Default::default() };
+        let mut replaced: Vec<Json> = vec![];
+        let mut added = 0;
+        for item in list {
+            let empty = Json::new();
+            let item = item.as_object().unwrap_or(&empty);
+            let name = normalize_name(&item.get("name").and_then(js_string).unwrap_or_default());
+            let place = draft.apis.iter().position(|a| str_of(a, "name") == name);
+            let result = match place {
+                None => draft.build(item),
+                Some(i) => draft.merged(&draft.apis[i], &with_options_off(item)),
+            };
+            let shown = if name.is_empty() { "unnamed" } else { &name };
+            let api = result.map_err(|e| ApiError::invalid(format!("\"{shown}\": {}", e.message)))?;
+            match place {
+                None => {
+                    draft.apis.push(api);
+                    added += 1;
+                }
+                Some(i) => replaced.push(std::mem::replace(&mut draft.apis[i], api)),
+            }
+        }
+        self.remember("changed", &replaced);
+        self.save(&mut s, draft.apis)?;
+        Ok((added, replaced.len()))
+    }
+
+    fn beside(&self, ending: &str) -> PathBuf {
+        PathBuf::from(format!("{}{ending}", self.file.with_extension("").display()))
+    }
+
+    /// Folders made by hand, kept so that an empty one does not disappear.
+    pub fn folders(&self) -> Vec<String> {
+        let text = std::fs::read_to_string(self.beside(".folders.json")).unwrap_or_default();
+        serde_json::from_str::<Vec<Value>>(&text)
+            .map_or(vec![], |l| l.iter().filter_map(|f| f.as_str().map(str::to_string)).collect())
+    }
+
+    fn save_folders(&self, list: impl IntoIterator<Item = String>) -> Result<(), ApiError> {
+        let list: BTreeSet<String> = list.into_iter().filter(|f| !f.is_empty()).collect();
+        write_safely(&self.beside(".folders.json"), &serde_json::to_string_pretty(&list).unwrap_or_default())
+            .map_err(|e| ApiError::new(500, "INTERNAL_ERROR", "Could not save the folders").detail(e.to_string()))
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<String, ApiError> {
+        let s = self.fresh();
+        let folder = clean_folder(name)?;
+        if folder.is_empty() {
+            return Err(ApiError::invalid("Folder name is required"));
+        }
+        let mut made = self.folders();
+        let lower = folder.to_lowercase();
+        if made.iter().cloned().chain(s.apis.iter().map(folder_of)).any(|f| inside(&f.to_lowercase(), &lower)) {
+            return Err(ApiError::conflict(format!("Folder already exists: {folder}")));
+        }
+        made.push(folder.clone());
+        self.save_folders(made)?;
+        Ok(folder)
+    }
+
+    /// Rename or move a folder with everything inside it. An empty new name returns APIs to the folder in their name.
+    pub fn rename_folder(&self, from: &str, to: &str) -> Result<usize, ApiError> {
+        let mut s = self.fresh();
+        let source = clean_folder(from)?;
+        if source.is_empty() {
+            return Err(ApiError::invalid("Folder name is required"));
+        }
+        let target = clean_folder(to)?;
+        let moved_name = |folder: &str| clean_folder(&format!("{target}{}", &folder[source.len()..]));
+        let made = self.folders();
+        let mut moved = 0;
+        let mut apis = s.apis.clone();
+        for api in &mut apis {
+            let folder = folder_of(api);
+            if !inside(&folder, &source) {
+                continue;
+            }
+            moved += 1;
+            let group = moved_name(&folder)?;
+            let own = group.is_empty() || group == name_folder(api);
+            put(api, "group", (!own).then(|| json!(group)));
+        }
+        let made_here = made.iter().any(|f| inside(f, &source));
+        if moved == 0 && !made_here {
+            return Err(ApiError::not_found("Folder not found"));
+        }
+        let next: Vec<String> =
+            made.iter().map(|f| if inside(f, &source) { moved_name(f) } else { Ok(f.clone()) }).collect::<Result<_, _>>()?;
+        if moved > 0 {
+            self.save(&mut s, apis)?;
+        }
+        if made_here {
+            self.save_folders(next)?;
+        }
+        Ok(moved)
+    }
+
+    /// Only an empty folder can be deleted, so APIs are never lost with it.
+    pub fn remove_folder(&self, name: &str) -> Result<(), ApiError> {
+        let s = self.fresh();
+        let source = clean_folder(name)?;
+        if source.is_empty() {
+            return Err(ApiError::invalid("Folder name is required"));
+        }
+        let made = self.folders();
+        if made.iter().any(|f| *f != source && inside(f, &source)) || s.apis.iter().any(|a| inside(&folder_of(a), &source)) {
+            return Err(ApiError::conflict(format!("Folder {source} is not empty")));
+        }
+        if !made.contains(&source) {
+            return Err(ApiError::not_found("Folder not found"));
+        }
+        // Keep the folder around it, which may only exist because of this one.
+        let parent = source.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+        self.save_folders(made.into_iter().filter(|f| *f != source).chain([parent]))
+    }
+
+    pub fn history(&self) -> Vec<Value> {
+        let text = std::fs::read_to_string(self.beside(".history.json")).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    /// Keep the version that is about to be replaced.
+    fn remember<'a>(&self, action: &str, apis: impl IntoIterator<Item = &'a Json>) {
+        let at = now();
+        let mut rows: Vec<Value> =
+            apis.into_iter().map(|a| json!({ "id": new_id(), "at": at, "action": action, "api": a })).collect();
+        if rows.is_empty() {
+            return;
+        }
+        rows.extend(self.history());
+        rows.truncate(HISTORY_LIMIT);
+        if let Err(e) = write_safely(&self.beside(".history.json"), &serde_json::to_string(&rows).unwrap_or_default()) {
+            log!("Could not save API history: {e}");
+        }
+    }
+
+    pub fn restore(&self, history_id: &str) -> Result<Json, ApiError> {
+        let row = self.history().into_iter().find(|h| h["id"] == history_id);
+        let old = row.as_ref().and_then(|r| r["api"].as_object());
+        let old = old.ok_or_else(|| ApiError::not_found("This version is no longer available"))?;
+        if self.fresh().position(str_of(old, "id")).is_ok() {
+            return self.update(str_of(old, "id"), &with_options_off(old));
+        }
+        let mut s = self.fresh();
+        s.check_name(old.get("name"), None)?;
+        let mut api = old.clone();
+        api.insert("updatedAt".into(), now());
+        let mut apis = s.apis.clone();
+        apis.push(api.clone());
+        self.save(&mut s, apis)?;
+        Ok(api)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registry(name: &str) -> Registry {
+        let dir = std::env::temp_dir().join(format!("rm-core-{name}-{}", uuid::Uuid::new_v4()));
+        Registry::open(dir.join("apis.json"), "[]")
+    }
+    fn obj(v: Value) -> Json {
+        v.as_object().unwrap().clone()
+    }
+    fn make(r: &Registry, name: &str, group: Option<&str>) -> String {
+        str_of(&r.create(&obj(json!({"name":name,"group":group,"sql":"SELECT 1"}))).unwrap(), "id").to_string()
+    }
+    fn group(r: &Registry, name: &str) -> Option<String> {
+        r.list().iter().find(|a| str_of(a, "name") == name).unwrap().get("group").and_then(js_string)
+    }
+
+    #[test]
+    fn history_restore_and_all_or_nothing_import() {
+        let r = registry("history");
+        let api = r.create(&obj(json!({"name":"one","sql":"SELECT 1","cacheSeconds":5}))).unwrap();
+        let id = str_of(&api, "id").to_string();
+        r.update(&id, &obj(json!({"sql":"SELECT 2","cacheSeconds":0}))).unwrap();
+        assert_eq!(r.find("ONE").unwrap().sql, "SELECT 2");
+        assert_eq!(r.find("one").unwrap().cache_seconds, 0);
+        r.restore(r.history()[0]["id"].as_str().unwrap()).unwrap();
+        assert_eq!((r.find("one").unwrap().sql.as_str(), r.find("one").unwrap().cache_seconds), ("SELECT 1", 5));
+
+        r.remove(&id).unwrap();
+        assert!(r.find("one").is_none());
+        r.restore(r.history()[0]["id"].as_str().unwrap()).unwrap();
+        assert!(r.find("one").is_some());
+
+        assert_eq!(r.import(&[json!({"name":"two","sql":"SELECT 1"}), json!({"name":"bad","sql":""})]).unwrap_err().code, "VALIDATION");
+        assert_eq!(r.list().len(), 1);
+        assert_eq!(r.import(&[json!({"name":"one","sql":"SELECT 9"}), json!({"name":"two","sql":"SELECT 1"})]).unwrap(), (1, 1));
+        assert_eq!(r.create(&obj(json!({"name":"p","sql":"x","params":[{"name":"a"},{"name":"A"}]}))).unwrap_err().code, "VALIDATION");
+        assert_eq!(r.create(&obj(json!({"name":"admin/x","sql":"x"}))).unwrap_err().code, "VALIDATION");
+        assert_eq!(r.create(&obj(json!({"name":"Two","sql":"x"}))).unwrap_err().code, "CONFLICT");
+
+        // Edits made by hand are picked up, and fields this version does not know survive a save.
+        std::fs::write(&r.file, r#"{"apis":[{"id":"h","name":"hand","sql":"SELECT 3","note":"keep"}]}"#).unwrap();
+        r.reload_if_changed();
+        assert!(r.find("hand").is_some());
+        r.update("h", &obj(json!({"description":"d"}))).unwrap();
+        assert!(std::fs::read_to_string(&r.file).unwrap().contains("\"note\": \"keep\""));
+        // A damaged file falls back to the backup.
+        std::fs::write(&r.file, "{oops").unwrap();
+        assert!(Registry::open(r.file.clone(), "[]").find("hand").is_some());
+    }
+
+    #[test]
+    fn folders_nested_renamed_kept_and_removable() {
+        let r = registry("folders");
+        make(&r, "f1", Some(" Sales / Bills/ "));
+        make(&r, "f2", Some("Sales"));
+        make(&r, "f3", Some("SalesOld"));
+        assert_eq!(group(&r, "f1").as_deref(), Some("Sales/Bills"));
+        assert_eq!(r.rename_folder("Sales", "Shop/Sales").unwrap(), 2);
+        assert_eq!(group(&r, "f1").as_deref(), Some("Shop/Sales/Bills"));
+        assert_eq!(group(&r, "f3").as_deref(), Some("SalesOld"));
+        r.rename_folder("Shop/Sales", "").unwrap();
+        assert_eq!((group(&r, "f1").as_deref(), group(&r, "f2")), (Some("Bills"), None));
+        make(&r, "matka/a", None);
+        r.rename_folder("matka", "Games").unwrap();
+        assert_eq!(group(&r, "matka/a").as_deref(), Some("Games"));
+        r.rename_folder("Games", "matka").unwrap();
+        assert_eq!(group(&r, "matka/a"), None);
+        assert_eq!(r.rename_folder("Nope", "x").unwrap_err().code, "NOT_FOUND");
+
+        assert_eq!(r.create_folder("box / inner").unwrap(), "box/inner");
+        assert_eq!(r.create_folder("Box").unwrap_err().code, "CONFLICT");
+        r.rename_folder("box", "crate").unwrap();
+        assert_eq!(r.folders(), ["crate/inner"]);
+        assert_eq!(r.remove_folder("crate").unwrap_err().code, "CONFLICT");
+        let b = make(&r, "b", Some("crate/inner"));
+        assert_eq!(r.remove_folder("crate/inner").unwrap_err().code, "CONFLICT");
+        r.remove(&b).unwrap();
+        r.remove_folder("crate/inner").unwrap();
+        assert_eq!(r.folders(), ["crate"]);
+        r.remove_folder("crate").unwrap();
+        assert_eq!(r.remove_folder("crate").unwrap_err().code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn request_types_are_checked_and_sorted() {
+        let r = registry("methods");
+        r.create(&obj(json!({"name":"only","sql":"x","methods":["delete","POST","post"]}))).unwrap();
+        assert_eq!(r.find("only").unwrap().methods, ["POST", "DELETE"]);
+        assert_eq!(r.create(&obj(json!({"name":"x","sql":"x","methods":["FETCH"]}))).unwrap_err().code, "VALIDATION");
+    }
+}
