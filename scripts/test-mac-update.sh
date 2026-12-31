@@ -28,6 +28,6 @@ for _ in $(seq 1 240); do
   fi
   sleep 1
 done
-echo "FAILED: still on '$(health)'"
+echo "::error::The old app did not update itself. Running version: '$(health)'"
 tail -40 "$data"/logs/*.log || true
 exit 1

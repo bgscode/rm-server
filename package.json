@@ -84,7 +84,7 @@
       "artifactName": "RM-Server-${version}-${arch}.${ext}"
     },
     "dmg": {
-      "title": "RM Server"
+      "title": "RM Server${arch}"
     },
     "afterPack": "scripts/sign-mac.js"
   },

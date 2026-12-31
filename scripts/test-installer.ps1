@@ -1,11 +1,13 @@
 # Runs on a throwaway GitHub Windows machine. Do not run on a PC that uses RM Server.
 $ErrorActionPreference = 'Stop'
+# Show the reason on the run page itself, not only inside the log
+trap { Write-Host "::error::$_"; exit 1 }
 if (-not $env:GITHUB_ACTIONS) { throw 'Only for GitHub Actions' }
 
 $setup = (Get-ChildItem dist/RM-Server-Setup-*.exe | Select-Object -First 1).FullName
 $version = (Get-Content package.json | ConvertFrom-Json).version
 $data = Join-Path $env:APPDATA 'RM Server'
-$app = Join-Path $env:LOCALAPPDATA 'Programs/rm-server'
+$app = Join-Path $env:LOCALAPPDATA 'Programs/RM Server'
 
 function Wait-Healthy($what) {
   for ($i = 0; $i -lt 60; $i++) {
