@@ -1,4 +1,4 @@
-import { h, api, poll, pageHead, num, ms, bytes, clock, badge, outcomeOf, emptyState, drawer, copy, download, toCsv, segmented } from './lib.js';
+import { h, api, poll, pageHead, pageTop, num, ms, bytes, clock, badge, outcomeOf, emptyState, drawer, copy, download, toCsv, segmented } from './lib.js';
 
 const fact = (label, value) => value != null && value !== '' && h('div', null, h('dt', null, label), h('dd', null, value));
 
@@ -42,12 +42,12 @@ export default async function requests(view, { signal, query }) {
     typing = setTimeout(() => load().catch(fail), 250);
   } });
 
-  view.append(
+  view.append(pageTop(
     pageHead('Requests', daySelect, h('button', { class: 'btn', onclick: () => download(`requests-${state.day || 'live'}.csv`, toCsv(rows.map((r) => ({
       time: new Date(r.t).toLocaleString('en-IN'), api: r.api, store: r.store, status: r.status, code: r.code, message: r.message, detail: r.detail, rows: r.rows, ms: r.ms, params: r.params, ip: r.ip, request_id: r.id })))) }, 'Download CSV')),
     h('div', { class: 'filters' },
       segmented([['', 'All'], ['failed', 'Failed'], ['rejected', 'Wrong request'], ['empty', 'No data'], ['ok', 'OK']], state.outcome, (v) => { state.outcome = v; load().catch(fail); }, 'Result'),
-      text('api', 'API name'), text('store', 'Store code'), text('q', 'Bill no, IP, request ID, error text')),
+      text('api', 'API name'), text('store', 'Store code'), text('q', 'Bill no, IP, request ID, error text'))),
     h('section', { class: 'panel flush' }, wrap, none), note);
 
   let seq = 0;

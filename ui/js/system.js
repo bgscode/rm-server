@@ -1,4 +1,4 @@
-import { h, api, post, poll, pageHead, num, bytes, duration, action, toast, copy, confirmBox, dateTime, emptyState, download } from './lib.js';
+import { h, api, post, poll, pageHead, pageTop, num, bytes, duration, action, toast, copy, confirmBox, dateTime, emptyState, download } from './lib.js';
 
 const LIMITS = [
   ['maxConcurrentQueries', 'MAX_CONCURRENT_QUERIES', 'Queries running at once'],
@@ -31,7 +31,7 @@ export default async function system(view, { signal }) {
   }) });
 
   view.append(
-    pageHead('System'), facts,
+    pageTop(pageHead('System')), facts,
     h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Backup')),
       h('p', { class: 'quiet' }, 'Save all APIs to a file, or load them on another computer. Passwords are never in this file.'),
       h('div', { class: 'actions' },

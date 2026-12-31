@@ -140,6 +140,8 @@ export const badge = (kind, text) => h('span', { class: `badge ${kind}` }, h('i'
 export function pageHead(title, ...actions) {
   return h('header', { class: 'page-head' }, h('h1', null, title), h('div', { class: 'actions' }, actions));
 }
+/** The part of a page that stays in place while the rest scrolls. */
+export const pageTop = (...content) => h('div', { class: 'page-top' }, content);
 export function segmented(options, value, onpick, label) {
   const el = h('div', { class: 'segmented', role: 'group', 'aria-label': label });
   const draw = (now) =>

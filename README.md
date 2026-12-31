@@ -173,7 +173,7 @@ API ke page par neeche **How to call it** mein cURL, JavaScript aur Python ka re
 | **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores |
 | **APIs** | API banana, badalna, test karna, purana version wapas lana |
 | **Requests** | Pichhle 14 din ki har request. Filter, search aur CSV download |
-| **Stores** | Kaun sa store connect hai. **Test** se turant check karein |
+| **Stores** | Kaun sa store connect hai. Financial year aur group se chhaantein, **Test** se turant check karein |
 | **System** | Backup, restore, limits aur server ka address |
 
 Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **Open logs folder** aur update ki jaankari hai. Koi store baar baar connect na ho to PC par notification aata hai.

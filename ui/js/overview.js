@@ -1,4 +1,4 @@
-import { h, api, poll, pageHead, segmented, num, ms, pct, ago, badge, emptyState, action, post, toast, duration } from './lib.js';
+import { h, api, poll, pageHead, pageTop, segmented, num, ms, pct, ago, badge, emptyState, action, post, toast, duration } from './lib.js';
 import { liveRoll, volumeChart, speedChart, legend, seriesTable, hideTip } from './charts.js';
 import { openRequest } from './requests.js';
 
@@ -12,7 +12,7 @@ export default async function overview(view, { signal, go }) {
   const table = h('section', { class: 'panel' });
   const problem = h('p', { class: 'form-error', role: 'alert', hidden: true });
   view.append(
-    pageHead('Overview', segmented([[1, 'Last hour'], [6, '6 hours'], [24, '24 hours']], hours, (v) => { hours = v; load().catch(fail); }, 'Time range')),
+    pageTop(pageHead('Overview', segmented([[1, 'Last hour'], [6, '6 hours'], [24, '24 hours']], hours, (v) => { hours = v; load().catch(fail); }, 'Time range'))),
     problem, roll, figures, h('div', { class: 'split' }, charts, attention), table
   );
   const fail = (err) => { problem.textContent = err.message; problem.hidden = false; };

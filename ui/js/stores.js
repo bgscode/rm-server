@@ -1,15 +1,40 @@
-import { h, api, post, poll, pageHead, segmented, num, ms, ago, badge, emptyState, action, toast, drawer } from './lib.js';
+import { h, api, post, poll, pageHead, pageTop, segmented, num, ms, ago, badge, emptyState, action, toast, drawer } from './lib.js';
 
 const STATE = { up: ['ok', 'Connected'], down: ['failed', 'Not connecting'], unknown: ['empty', 'Not used yet'] };
 
 export default async function stores(view, { signal, go }) {
   let list = [];
+  let loaded = '';
   let filter = '';
   let q = '';
+  let year = '';
+  let group = '';
   const testing = new Set();
   const grid = h('div', { class: 'store-grid' });
   const note = h('p', { class: 'quiet' });
   const progress = h('span', { class: 'quiet', role: 'status' });
+
+  const yearOf = (s) => s.fiscalYear?.name || 'No year';
+  const groupOf = (s) => s.group?.name || 'No group';
+  const pick = (label, set) => h('select', { 'aria-label': label, onchange: (e) => { set(e.target.value); draw(); } });
+  const years = pick('Financial year', (v) => (year = v));
+  const groups = pick('Group', (v) => (group = v));
+  /** Choices come from the stores themselves, so a new year or group shows up by itself. */
+  function fill(select, all, of, value, order) {
+    const counts = new Map();
+    for (const s of list) counts.set(of(s), (counts.get(of(s)) || 0) + 1);
+    if (value && !counts.has(value)) counts.set(value, 0);
+    const names = [...counts.keys()].sort(order);
+    const key = JSON.stringify([...counts]);
+    if (select.dataset.key === key) return; // do not disturb an open list
+    select.dataset.key = key;
+    select.replaceChildren(h('option', { value: '' }, all), ...names.map((n) => h('option', { value: n }, `${n} (${num(counts.get(n))})`)));
+    select.value = value;
+  }
+  const isLive = (n) => n.toLowerCase() === 'live';
+  const isYear = (n) => /^\d/.test(n);
+  // Live, then the newest year first, then the rest
+  const yearOrder = (a, b) => isLive(b) - isLive(a) || isYear(b) - isYear(a) || (isYear(a) ? b.localeCompare(a) : a.localeCompare(b));
 
   const testOne = async (s) => {
     testing.add(s.id);
@@ -25,7 +50,7 @@ export default async function stores(view, { signal, go }) {
     }
   };
 
-  view.append(
+  view.append(pageTop(
     pageHead('Stores', progress,
       h('button', { class: 'btn', onclick: action(async () => {
         const r = await post('/stores/refresh');
@@ -51,10 +76,12 @@ export default async function stores(view, { signal, go }) {
       }) }, 'Test all shown')),
     h('div', { class: 'filters' },
       segmented([['', 'All'], ['down', 'Not connecting'], ['up', 'Connected'], ['unknown', 'Not used yet']], '', (v) => { filter = v; draw(); }, 'State'),
+      years, groups,
       h('input', { type: 'search', placeholder: 'Store code, name, group or IP', 'aria-label': 'Search stores', oninput: (e) => { q = e.target.value.trim().toLowerCase(); draw(); } })),
-    note, grid);
+    note), grid);
 
   const visible = () => list.filter((s) => (!filter || s.health.state === filter) &&
+    (!year || yearOf(s) === year) && (!group || groupOf(s) === group) &&
     (!q || [s.label, s.name, s.store?.name, s.group?.name, s.vpnIp, s.staticIp, s.dbName, s.fiscalYear?.name].join(' ').toLowerCase().includes(q)));
 
   function details(s) {
@@ -71,7 +98,9 @@ export default async function stores(view, { signal, go }) {
   }
 
   function draw() {
-    const rows = visible().sort((a, b) => (b.health.state === 'down') - (a.health.state === 'down') || String(a.label).localeCompare(String(b.label), 'en', { numeric: true }));
+    const rows = visible();
+    note.textContent = `${rows.length < list.length ? `${num(rows.length)} of ${num(list.length)}` : num(list.length)} connections${loaded}`;
+    rows.sort((a, b) => (b.health.state === 'down') - (a.health.state === 'down') || String(a.label).localeCompare(String(b.label), 'en', { numeric: true }));
     grid.replaceChildren(...(rows.length ? rows.map((s) => {
       const [kind, label] = STATE[s.health.state];
       return h('article', { class: `store ${kind}` },
@@ -81,14 +110,16 @@ export default async function stores(view, { signal, go }) {
         h('div', { class: 'store-state' }, badge(kind, label),
           h('span', { class: 'quiet' }, s.result?.ok ? ms(s.result.totalMs) : s.stats ? `${num(s.stats.total)} in 24 h` : '')),
         h('button', { type: 'button', class: 'btn small', disabled: testing.has(s.id), onclick: () => testOne(s).then((r) => r.ok || toast(r.error.detail || r.error.message, true), (e) => signal.aborted || toast(e.message, true)) }, testing.has(s.id) ? 'Testing' : 'Test'));
-    }) : [emptyState('No stores match', 'Clear the search or pick another state.')]));
+    }) : [emptyState('No stores match', 'Clear the search, or pick another state, year or group.')]));
   }
 
   async function load() {
     const d = await api('/stores', { signal });
     const results = new Map(list.map((s) => [s.id, s.result]));
     list = d.data.map((s) => ({ ...s, result: results.get(s.id) }));
-    note.textContent = `${num(d.catalog.count)} connections, loaded from Yonolight ${ago(d.catalog.fetchedAt)}.`;
+    loaded = `, loaded from Yonolight ${ago(d.catalog.fetchedAt)}.`;
+    fill(years, 'All years', yearOf, year, yearOrder);
+    fill(groups, 'All groups', groupOf, group, (a, b) => a.localeCompare(b));
     if (!testing.size) draw();
   }
   await load().catch((err) => signal.aborted || grid.replaceChildren(emptyState(err.message, err.hint || 'Press “Refresh from Yonolight” to try again.')));
