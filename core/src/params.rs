@@ -221,6 +221,15 @@ pub struct Resolved {
 
 /// Read every parameter of an API from a request.
 pub fn resolve(params: &[Param], input: &Input, out: &mut Resolved) -> Result<(), ApiError> {
+    read(params, input, false, out)
+}
+
+/// For an API that has its own list of stores: naming a store or a year is optional and only narrows that list.
+pub fn resolve_many(params: &[Param], input: &Input, out: &mut Resolved) -> Result<(), ApiError> {
+    read(params, input, true, out)
+}
+
+fn read(params: &[Param], input: &Input, many: bool, out: &mut Resolved) -> Result<(), ApiError> {
     let mut inputs: Vec<(&Param, Option<String>)> = vec![];
     let mut missing: Vec<&str> = vec![];
     let (mut has_fy, mut has_store) = (false, false);
@@ -231,11 +240,11 @@ pub fn resolve(params: &[Param], input: &Input, out: &mut Resolved) -> Result<()
         let is_value = !matches!(p.kind.as_str(), "store" | "fiscalyear");
         let sent = input.pick(std::iter::once(p.name.as_str()).chain(p.aliases.iter().map(String::as_str)));
         let value = sent.or_else(|| {
-            let d = p.default.as_ref()?;
+            let d = p.default.as_ref().filter(|_| is_value || !many)?;
             token(d, Local::now().date_naive()).or_else(|| Some(d.clone()))
         });
         let Some(mut value) = value else {
-            if p.required {
+            if p.required && (is_value || !many) {
                 missing.push(&p.name);
             }
             // Optional parameters that were not sent stay NULL when the SQL mentions them,
@@ -264,7 +273,7 @@ pub fn resolve(params: &[Param], input: &Input, out: &mut Resolved) -> Result<()
     if !has_fy {
         out.fiscal_year = input.pick(FISCAL_YEAR_KEYS);
     }
-    if out.store.is_empty() && missing.is_empty() {
+    if out.store.is_empty() && missing.is_empty() && !many {
         missing.push("store");
     }
     if !missing.is_empty() {
@@ -322,6 +331,21 @@ mod tests {
         assert_eq!(run(json!([{"name":"n","type":"int"}]), &[("store", "A"), ("n", "abc")]).unwrap_err().code, "PARAM_INVALID");
         let err = run(json!([]), &[]).unwrap_err();
         assert_eq!((err.code, err.message.as_str()), ("PARAM_MISSING", "store is required"));
+    }
+
+    #[test]
+    fn several_stores_need_no_store_but_still_need_values() {
+        let all: Vec<Param> = json!([{"name":"store","type":"store","required":true,"default":"A"},{"name":"code","type":"string","required":true}])
+            .as_array().unwrap().iter().map(Param::from_json).collect();
+        let mut input = Input::default();
+        let mut out = Resolved::default();
+        assert_eq!(resolve_many(&all, &input, &mut out).unwrap_err().message, "code is required");
+        input.query.insert("code".into(), "5".into());
+        resolve_many(&all, &input, &mut out).unwrap();
+        assert_eq!(out.store, "");
+        input.body.insert("store".into(), json!(["A", "B"]));
+        resolve_many(&all, &input, &mut out).unwrap();
+        assert_eq!(out.store, "A,B");
     }
 
     #[test]

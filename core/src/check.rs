@@ -8,7 +8,7 @@ const AT_ONCE: usize = 10;
 /// Prints one line per store, never a password. Returns how many failed.
 pub async fn run(settings: Settings) -> Result<usize, String> {
     let catalog = Arc::new(Catalog::new(&settings));
-    let db = Db::new(settings.limits(), catalog.clone());
+    let db = Db::new(settings.limits(), catalog.clone(), settings.data_dir.clone());
     let list = catalog.all().await.map_err(|e| explain(&e.to_api("", "check")))?;
     println!("Checking {} stores\n", list.len());
     let slots = Arc::new(Semaphore::new(AT_ONCE));

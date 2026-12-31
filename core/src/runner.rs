@@ -7,26 +7,31 @@ use crate::metrics::Record;
 use crate::params::{self, js_string, Input, Param, Resolved};
 use crate::registry::Api;
 use crate::rows::Rows;
+use crate::spool::{self, Piece};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::future::{BoxFuture, FutureExt, Shared};
+use futures_util::stream::{self, StreamExt};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
-use std::io::Write;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 use tokio::task::AbortHandle;
 
 const GZIP_MIN_BYTES: usize = 2048;
+/// Failed stores written to the log for one request
+const LOGGED_FAILURES: usize = 30;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub struct Payload {
-    body: Bytes,
+    /// What comes before the rows, the rows, and what comes after them
+    pieces: Vec<Piece>,
+    /// The compressed form of a small answer, made once
     gz: tokio::sync::OnceCell<Bytes>,
     rows: usize,
     trace: Trace,
@@ -34,25 +39,33 @@ pub struct Payload {
 
 impl Payload {
     fn new(rows: Rows, trace: Trace) -> Payload {
-        let body = if rows.count > 0 {
-            format!("{{\"message\":\"Data fetch successful\",\"data\":[{}]}}", rows.json)
-        } else {
-            "{\"message\":\"Data not found\",\"data\":[]}".into()
-        };
-        Payload { body: body.into(), gz: Default::default(), rows: rows.count, trace }
+        let message = if rows.count > 0 { "Data fetch successful" } else { "Data not found" };
+        let count = rows.count;
+        let mut pieces = vec![Piece::text(format!("{{\"message\":\"{message}\",\"data\":["))];
+        pieces.extend(rows.into_pieces());
+        pieces.push(Piece::text("]}"));
+        Payload { pieces, gz: Default::default(), rows: count, trace }
     }
 
-    async fn gzipped(&self) -> &Bytes {
-        self.gz
-            .get_or_init(|| async {
-                let body = self.body.clone();
-                let work = tokio::task::spawn_blocking(move || {
-                    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-                    gz.write_all(&body).and_then(|_| gz.finish()).unwrap_or_default()
-                });
-                work.await.unwrap_or_default().into()
-            })
-            .await
+    /// The rows, without the list around them
+    fn list(&self) -> &[Piece] {
+        &self.pieces[1..self.pieces.len() - 1]
+    }
+
+    fn size(&self) -> usize {
+        spool::size(&self.pieces) as usize
+    }
+
+    /// A small answer goes out at once, a large one in chunks.
+    async fn body(&self, gzip: bool) -> Body {
+        match spool::whole(&self.pieces) {
+            Some(all) if gzip => {
+                let pack = || async { tokio::task::spawn_blocking(move || spool::gzip(&all)).await.unwrap_or_default() };
+                Body::from(self.gz.get_or_init(pack).await.clone())
+            }
+            Some(all) => Body::from(all),
+            None => Body::from_stream(spool::chunks(self.pieces.clone(), gzip)),
+        }
     }
 }
 
@@ -94,7 +107,7 @@ impl Cache {
     fn set(&mut self, key: &str, value: Arc<Payload>, ttl_ms: u64) {
         self.remove(key);
         // Room for the compressed copy too
-        let size = value.body.len() + value.body.len() / 3 + key.len() + 500;
+        let size = value.size() + value.size() / 3 + key.len() + 500;
         if size > self.max_bytes / 4 {
             return;
         }
@@ -266,48 +279,185 @@ pub async fn run(srv: &Arc<Server>, ctx: &Ctx, api: Arc<Api>, input: Input) -> R
     }
 }
 
+/// The answer for one store: kept, shared with an identical request, or fetched now. True when it was kept.
+async fn one_store(srv: &Arc<Server>, ctx: &Ctx, w: Work) -> Result<(Arc<Payload>, bool), ApiError> {
+    let ttl_ms = if w.api.read_only { w.api.cache_seconds * 1000 } else { 0 };
+    // Only reads may share an answer; a write always runs once per request.
+    let key = if w.api.read_only {
+        json!([w.api.id, w.api.updated_at, w.api.sql, w.connection.id, w.resolved.values]).to_string()
+    } else {
+        ctx.id.clone()
+    };
+    if ttl_ms > 0 {
+        if let Some(p) = lock(&srv.cache).get(&key) {
+            return Ok((p, true));
+        }
+    }
+    let (_seat, result) = join(srv, &key, ttl_ms, || w);
+    Ok((result.await?, false))
+}
+
+/// A store an API runs on, or why it cannot.
+type Target = (String, Result<Arc<Connection>, ApiError>);
+
+/// The connections of an API with its own list, narrowed to what the caller named.
+async fn targets(srv: &Arc<Server>, api: &Api, r: &Resolved) -> Result<Vec<Target>, ApiError> {
+    if !api.read_only {
+        return Err(ApiError::new(500, "API_INVALID", format!("API \"{}\" runs on several stores, so it can only read data", api.name))
+            .hint("Use a plain SELECT, or switch the API to one store."));
+    }
+    let narrowed = !r.store.is_empty() || r.fiscal_year.is_some();
+    let mut out: Vec<Target> = vec![];
+    for id in &api.stores {
+        match srv.catalog.resolve(id, None).await {
+            Ok(c) if c.wanted(&r.store, r.fiscal_year.as_deref()) => out.push((c.label(), Ok(c))),
+            Ok(_) => {}
+            Err(_) if narrowed => {}
+            Err(e) => out.push((id.clone(), Err(e.to_api(id, &api.name)))),
+        }
+    }
+    if out.is_empty() {
+        let year = r.fiscal_year.as_ref().map_or(String::new(), |f| format!(" (fiscal year \"{f}\")"));
+        return Err(ApiError::new(400, "STORE_NOT_FOUND", format!("\"{}\"{year} is not one of the stores this API runs on", r.store))
+            .hint("Leave store out to get all of them, or add the store to this API in RM Server."));
+    }
+    Ok(out)
+}
+
+/// Run something on every target, a limited number at a time so other callers still get their turn. Keeps the order.
+async fn on_each<T, F: std::future::Future<Output = T>>(srv: &Server, work: Vec<F>) -> Vec<T> {
+    let at_once = (srv.limits.max_concurrent_queries as usize / 2).max(1);
+    let numbered = work.into_iter().enumerate().map(|(i, f)| async move { (i, f.await) });
+    let mut done: Vec<(usize, T)> = stream::iter(numbered.collect::<Vec<_>>()).buffer_unordered(at_once).collect().await;
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, t)| t).collect()
+}
+
+fn for_store(r: &Resolved, c: &Connection) -> Resolved {
+    Resolved { store: c.id.clone(), fiscal_year: None, ..r.clone() }
+}
+
+/// The start of one store's part of the answer. Its rows and `PART_END` follow.
+fn part(label: &str, c: Option<&Connection>, result: Result<usize, &ApiError>) -> String {
+    let mut head = json!({ "store": label, "connection": c.map(|c| &c.name), "fiscalYear": c.map(|c| c.year()), "ok": result.is_ok() });
+    match result {
+        Ok(rows) => head["rows"] = json!(rows),
+        Err(e) => {
+            let mut error = e.body();
+            error.retain(|k, _| k != "success" && k != "error");
+            head["rows"] = json!(0);
+            head["error"] = Value::Object(error);
+        }
+    }
+    let head = head.to_string();
+    format!("{},\"data\":[", &head[..head.len() - 1])
+}
+const PART_END: &str = "]}";
+
+fn all_failed(failed: &[(&str, &ApiError)]) -> ApiError {
+    let (store, first) = failed[0];
+    if failed.len() == 1 {
+        return first.clone();
+    }
+    let same = failed.iter().all(|(_, e)| e.code == first.code);
+    let detail: Vec<String> = failed.iter().take(10).map(|(s, e)| format!("{s}: {}", e.message)).collect();
+    ApiError {
+        status: if same { first.status } else { 503 },
+        code: if same { first.code } else { "STORES_FAILED" },
+        message: format!("All {} stores failed. {store}: {}", failed.len(), first.message),
+        detail: Some(detail.join("\n")),
+        ..first.clone()
+    }
+}
+
+/// Run on every store of the API. A store that fails is reported in its own part; the others still answer.
+async fn many_stores(srv: &Arc<Server>, ctx: &Ctx, api: &Arc<Api>, resolved: &Resolved, call: &mut Call<'_>) -> Result<(Arc<Payload>, bool, Value), ApiError> {
+    let targets = targets(srv, api, resolved).await?;
+    call.store = if targets.len() == 1 { targets[0].0.clone() } else { format!("{} stores", targets.len()) };
+    let alone = targets.len() == 1;
+    let work = targets.iter().map(|(label, target)| async move {
+        let c = target.clone()?;
+        if let Some(e) = srv.db.known_down(&c).filter(|_| !alone) {
+            return Err(e.to_api(label, &api.name));
+        }
+        one_store(srv, ctx, Work { api: api.clone(), resolved: for_store(resolved, &c), connection: c, label: label.clone() }).await
+    });
+    let results = on_each(srv, work.collect()).await;
+
+    let all = || targets.iter().zip(&results);
+    let failed: Vec<(&str, &ApiError)> = all().filter_map(|((label, _), r)| Some((label.as_str(), r.as_ref().err()?))).collect();
+    if failed.len() == targets.len() {
+        return Err(all_failed(&failed));
+    }
+    let (total, good) = (targets.len(), targets.len() - failed.len());
+    let rows: usize = results.iter().flatten().map(|(p, _)| p.rows).sum();
+    let hit = results.iter().all(|r| r.as_ref().is_ok_and(|(_, hit)| *hit));
+    let message = match (rows, failed.len()) {
+        (0, 0) => "Data not found".to_string(),
+        (_, 0) => "Data fetch successful".to_string(),
+        _ => format!("Answered by {good} of {total} stores"),
+    };
+    let summary = json!({ "stores": total, "ok": good, "failed": failed.len(), "rows": rows });
+    let mut pieces = vec![];
+    let mut text = format!("{{\"message\":\"{message}\",\"summary\":{summary},\"data\":[");
+    for (i, ((label, c), r)) in all().enumerate() {
+        text.push_str(if i > 0 { "," } else { "" });
+        text.push_str(&part(label, c.as_deref().ok(), r.as_ref().map(|(p, _)| p.rows)));
+        if let Ok((p, _)) = r {
+            pieces.push(Piece::text(std::mem::take(&mut text)));
+            pieces.extend_from_slice(p.list());
+        }
+        text.push_str(PART_END);
+    }
+    text.push_str("]}");
+    pieces.push(Piece::text(text));
+    let note = json!({
+        "total": total,
+        "failed": failed.len(),
+        "errors": failed.iter().take(LOGGED_FAILURES).map(|(s, e)| json!({ "store": s, "code": e.code, "message": e.message })).collect::<Vec<_>>(),
+    });
+    Ok((Arc::new(Payload { pieces, gz: Default::default(), rows, trace: Trace::default() }), hit, note))
+}
+
 async fn answer(srv: &Arc<Server>, ctx: &Ctx, api: &Arc<Api>, input: &Input, call: &mut Call<'_>) -> Result<Response, ApiError> {
     let mut resolved = Resolved::default();
-    let ok = params::resolve(&api.params, input, &mut resolved);
+    let many = !api.stores.is_empty();
+    let ok = if many { params::resolve_many(&api.params, input, &mut resolved) } else { params::resolve(&api.params, input, &mut resolved) };
     call.store = resolved.store.clone();
     call.values = resolved.values.clone();
     call.trace.fy = resolved.fiscal_year.clone();
     ok?;
 
-    let found = srv.catalog.resolve(&resolved.store, resolved.fiscal_year.as_deref()).await;
-    let connection = found.map_err(|e| e.to_api(&call.store, &api.name))?;
-    call.store = Some(connection.label()).filter(|l| !l.is_empty()).unwrap_or(resolved.store.clone());
-
-    let ttl_ms = if api.read_only { api.cache_seconds * 1000 } else { 0 };
-    // Only reads may share an answer; a write always runs once per request.
-    let key = if api.read_only {
-        json!([api.id, api.updated_at, api.sql, connection.id, resolved.values]).to_string()
+    let (payload, hit, stores) = if many {
+        let (payload, hit, note) = many_stores(srv, ctx, api, &resolved, call).await?;
+        (payload, hit, Some(note))
     } else {
-        ctx.id.clone()
-    };
-    let cached = if ttl_ms > 0 { lock(&srv.cache).get(&key) } else { None };
-    let hit = cached.is_some();
-    let payload = match cached {
-        Some(p) => p,
-        None => {
-            let label = call.store.clone();
-            let (_seat, result) = join(srv, &key, ttl_ms, || Work { api: api.clone(), resolved, connection, label });
-            result.await?
-        }
+        let found = srv.catalog.resolve(&resolved.store, resolved.fiscal_year.as_deref()).await;
+        let connection = found.map_err(|e| e.to_api(&call.store, &api.name))?;
+        call.store = Some(connection.label()).filter(|l| !l.is_empty()).unwrap_or(resolved.store.clone());
+        let (payload, hit) = one_store(srv, ctx, Work { api: api.clone(), resolved, connection, label: call.store.clone() }).await?;
+        (payload, hit, None)
     };
 
-    let status = if payload.rows > 0 { 200 } else { 404 };
-    let gzip = payload.body.len() >= GZIP_MIN_BYTES && ctx.header("accept-encoding").contains("gzip");
-    let body = if gzip { payload.gzipped().await.clone() } else { payload.body.clone() };
-    let mut res = Response::new(Body::from(body));
+    // "No data" must mean every store was asked and had none.
+    let some_failed = stores.as_ref().is_some_and(|s| s["failed"] != 0);
+    let empty = payload.rows == 0 && !some_failed;
+    let status = if empty { 404 } else { 200 };
+    let size = payload.size();
+    let gzip = size >= GZIP_MIN_BYTES && ctx.header("accept-encoding").contains("gzip");
+    let mut res = Response::new(payload.body(gzip).await);
     *res.status_mut() = StatusCode::from_u16(status).unwrap_or_default();
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json; charset=utf-8"));
     h.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
+    if !gzip {
+        // Lets the caller notice an answer that was cut off on the way.
+        h.insert(header::CONTENT_LENGTH, HeaderValue::from(size));
+    }
     if gzip {
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
     }
-    if ttl_ms > 0 {
+    if api.read_only && api.cache_seconds > 0 {
         h.insert("x-cache", HeaderValue::from_static(if hit { "HIT" } else { "MISS" }));
     }
     let base = ctx.record(status);
@@ -315,10 +465,11 @@ async fn answer(srv: &Arc<Server>, ctx: &Ctx, api: &Arc<Api>, input: &Input, cal
         h.insert("x-response-time", v);
     }
     call.record(Record {
-        code: (payload.rows == 0).then(|| "NO_DATA".into()),
+        code: empty.then(|| "NO_DATA".into()),
         rows: Some(payload.rows as u64),
-        bytes: Some(payload.body.len() as u64),
+        bytes: Some(size as u64),
         cache: hit.then_some(true),
+        stores,
         trace: if hit { Trace::default() } else { payload.trace.clone() },
         ..base
     });
@@ -336,6 +487,13 @@ pub async fn test(srv: &Arc<Server>, api: Api, params: &Value, values: &Value, k
     for (k, v) in values.as_object().into_iter().flatten() {
         input.query.extend(js_string(v).map(|v| (k.clone(), v)));
     }
+    if !api.stores.is_empty() {
+        let done = test_many(srv, &api, &params, &input, keep, started).await;
+        return done.unwrap_or_else(|e| {
+            let ms = started.elapsed().as_millis() as u64;
+            json!({ "ok": false, "ms": ms, "status": e.status, "error": e.body() }).to_string()
+        });
+    }
     let result = async {
         params::resolve(&params, &input, &mut resolved)?;
         let c = srv.catalog.resolve(&resolved.store, resolved.fiscal_year.as_deref()).await;
@@ -347,10 +505,10 @@ pub async fn test(srv: &Arc<Server>, api: Api, params: &Value, values: &Value, k
     let trace = lock(&trace).clone();
     match result {
         Ok(rows) => {
-            let head = json!({ "ok": true, "ms": ms, "trace": trace, "values": resolved.values, "rows": rows.count, "bytes": rows.json.len() + 2 });
+            let head = json!({ "ok": true, "ms": ms, "trace": trace, "values": resolved.values, "rows": rows.count, "bytes": rows.bytes + 2 });
             let head = head.to_string();
             // The rows are JSON text already: put them in just before the closing bracket.
-            format!("{},\"data\":[{}]}}", &head[..head.len() - 1], rows.head())
+            format!("{},\"data\":[{}]}}", &head[..head.len() - 1], rows.json)
         }
         Err(e) => {
             let mut error = e.body();
@@ -363,12 +521,47 @@ pub async fn test(srv: &Arc<Server>, api: Api, params: &Value, values: &Value, k
     }
 }
 
+/// The same for an API that runs on several stores. `keep` is for each of them.
+async fn test_many(srv: &Arc<Server>, api: &Api, params: &[Param], input: &Input, keep: usize, started: Instant) -> Result<String, ApiError> {
+    let mut resolved = Resolved::default();
+    params::resolve_many(params, input, &mut resolved)?;
+    let targets = targets(srv, api, &resolved).await?;
+    let alone = targets.len() == 1;
+    let work = targets.iter().map(|(label, target)| {
+        let resolved = &resolved;
+        async move {
+            let c = target.clone()?;
+            if let Some(e) = srv.db.known_down(&c).filter(|_| !alone) {
+                return Err(e.to_api(label, &api.name));
+            }
+            let done = execute(srv, api, &for_store(resolved, &c), c, keep, &Mutex::default()).await;
+            done.map_err(|e| e.to_api(label, &api.name))
+        }
+    });
+    let results: Vec<Result<Rows, ApiError>> = on_each(srv, work.collect()).await;
+    let good = || results.iter().flatten();
+    let head = json!({
+        "ok": true, "several": true, "ms": started.elapsed().as_millis() as u64, "values": resolved.values,
+        "rows": good().map(|r| r.count).sum::<usize>(), "bytes": good().map(|r| r.bytes + 2).sum::<usize>(),
+    });
+    let parts: Vec<String> = targets
+        .iter()
+        .zip(&results)
+        .map(|((label, c), r)| {
+            let rows = r.as_ref().map_or("", |r| &r.json);
+            format!("{}{rows}{PART_END}", part(label, c.as_deref().ok(), r.as_ref().map(|r| r.count)))
+        })
+        .collect();
+    let head = head.to_string();
+    Ok(format!("{},\"data\":[{}]}}", &head[..head.len() - 1], parts.join(",")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn payload(size: usize) -> Arc<Payload> {
-        Arc::new(Payload { body: vec![b'x'; size].into(), gz: Default::default(), rows: 1, trace: Trace::default() })
+        Arc::new(Payload { pieces: vec![Piece::text(vec![b'x'; size])], gz: Default::default(), rows: 1, trace: Trace::default() })
     }
 
     #[test]
@@ -383,5 +576,18 @@ mod tests {
         assert!(c.get("old").is_none());
         c.set("huge", payload(5000), 1000);
         assert!(c.get("huge").is_none());
+    }
+
+    #[test]
+    fn a_failed_store_is_reported_beside_the_others() {
+        let whole = |head: String, rows: &str| serde_json::from_str::<Value>(&format!("{head}{rows}{PART_END}")).unwrap();
+        let good = whole(part("A01", None, Ok(1)), "{\"A\":1}");
+        assert_eq!((&good["ok"], &good["rows"], &good["data"][0]["A"]), (&json!(true), &json!(1), &json!(1)));
+        let down = ApiError::new(503, "STORE_UNREACHABLE", "Could not reach it");
+        let bad = whole(part("B02", None, Err(&down)), "");
+        assert_eq!((&bad["ok"], &bad["error"]["code"], &bad["data"]), (&json!(false), &json!("STORE_UNREACHABLE"), &json!([])));
+        let other = ApiError::new(500, "SQL_ERROR", "Bad column");
+        assert_eq!(all_failed(&[("B02", &down), ("C", &down)]).code, "STORE_UNREACHABLE");
+        assert_eq!(all_failed(&[("B02", &down), ("C", &other)]).code, "STORES_FAILED");
     }
 }

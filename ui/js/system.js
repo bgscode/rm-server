@@ -13,8 +13,11 @@ const LIMITS = [
 ];
 
 export default async function system(view, { signal }) {
-  const facts = h('section', { class: 'panel' });
-  const limits = h('section', { class: 'panel' });
+  const version = h('span', { class: 'quiet' });
+  const vitals = h('section', { class: 'panel figures four', 'aria-label': 'Server now' });
+  const address = h('section', { class: 'panel' });
+  const limits = h('details', { class: 'panel fold' });
+  const files = h('details', { class: 'panel fold' });
   const history = h('section', { class: 'panel' });
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true, onchange: action(async () => {
     const picked = file.files[0];
@@ -31,43 +34,56 @@ export default async function system(view, { signal }) {
   }) });
 
   view.append(
-    pageTop(pageHead('System')), facts,
-    h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Backup')),
-      h('p', { class: 'quiet' }, 'Save all APIs to a file, or load them on another computer. Passwords are never in this file.'),
-      h('div', { class: 'actions' },
-        h('button', { class: 'btn primary', onclick: action(async () => {
-          const d = await api('/export');
-          download(`rm-server-apis-${d.exportedAt.slice(0, 10)}.json`, JSON.stringify(d, null, 2), 'application/json');
-        }) }, 'Download backup'),
-        h('button', { class: 'btn', onclick: () => file.click() }, 'Load backup'), file)),
-    history, limits);
+    pageTop(pageHead('System', version)), vitals,
+    h('div', { class: 'split even' }, address,
+      h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Backup')),
+        h('p', { class: 'quiet' }, 'Save all APIs to a file, or load them on another computer. Passwords are never in this file.'),
+        h('div', { class: 'actions' },
+          h('button', { class: 'btn primary', onclick: action(async () => {
+            const d = await api('/export');
+            download(`rm-server-apis-${d.exportedAt.slice(0, 10)}.json`, JSON.stringify(d, null, 2), 'application/json');
+          }) }, 'Download backup'),
+          h('button', { class: 'btn', onclick: () => file.click() }, 'Load backup'), file))),
+    history, limits, files);
 
+  const clearCache = action(async () => { await post('/cache/clear'); toast('Cache cleared'); await loadFacts(); });
+  const figure = (label, value, note, extra) => h('div', { class: 'figure' }, h('span', null, label), h('strong', null, value), h('small', null, note), extra);
+  const copyRow = (label, value, done) => h('li', null, h('div', null, h('span', { class: 'quiet' }, label), h('code', null, value)),
+    h('button', { type: 'button', class: 'btn small', 'aria-label': `Copy ${label.toLowerCase()}`, onclick: () => copy(value, done) }, 'Copy'));
+
+  let fixed = '';
   async function loadFacts() {
     const s = await api('/system', { signal });
-    const row = (k, v) => h('div', null, h('dt', null, k), h('dd', null, v));
-    const urls = ['localhost', ...s.addresses].map((a) => `http://${a}:${s.port}`);
     const looked = s.cache.hits + s.cache.misses;
-    facts.replaceChildren(
-      h('div', { class: 'panel-head' }, h('h2', null, `RM Server ${s.version}`),
-        h('button', { class: 'btn small', onclick: action(async () => { await post('/cache/clear'); toast('Cache cleared'); await loadFacts(); }) }, 'Clear cache')),
-      h('dl', { class: 'facts wide' },
-        row('Running for', duration(s.uptimeSec)), row('Computer', `${s.host}, ${s.platform}`),
-        row('Memory used', `${bytes(s.memory.rss)} of ${bytes(s.memory.total)}`),
-        row('SQL connections', `${num(s.pools.openPools)} stores open`),
-        row('Cached answers', `${num(s.cache.entries)}, ${bytes(s.cache.bytes)}${looked ? `, used ${Math.round((s.cache.hits / looked) * 100)}% of the time` : ''}`),
-        row('Address', urls.map((u) => h('button', { class: 'copy-code', title: 'Copy', onclick: () => copy(u, 'Address copied') }, u))),
-        row('APIs file', h('code', null, s.paths.apis)), row('Logs folder', h('code', null, s.paths.logs))));
-    if (!limits.childElementCount) {
-      limits.append(h('div', { class: 'panel-head' }, h('h2', null, 'Limits'), h('p', { class: 'quiet' }, 'Change these in the .env file, then restart RM Server.')),
-        h('div', { class: 'scroll' }, h('table', null, h('thead', null, h('tr', null, h('th', null, 'Limit'), h('th', null, 'Now'), h('th', null, 'Name in .env'))),
-          h('tbody', null, LIMITS.map(([key, env, label, fmt]) => h('tr', null, h('td', null, label), h('td', null, fmt ? fmt(s.limits[key]) : num(s.limits[key])), h('td', null, h('code', null, env))))))));
-    }
+    version.textContent = `Version ${s.version}`;
+    vitals.replaceChildren(
+      figure('Running for', duration(s.uptimeSec), 'since the last restart'),
+      figure('Stores connected', num(s.pools.openPools), 'SQL connections open now'),
+      figure('Memory used', bytes(s.memory.rss), `of ${bytes(s.memory.total)} on this computer`),
+      figure('Answered from cache', looked ? `${Math.round((s.cache.hits / looked) * 100)}%` : '0%', `${num(s.cache.entries)} answers kept, ${bytes(s.cache.bytes)}`));
+
+    // These rarely change; leaving them alone keeps focus and selected text in place.
+    const key = JSON.stringify([s.addresses, s.port, s.paths, s.limits, s.host, s.platform]);
+    if (key === fixed) return;
+    fixed = key;
+    const url = (host) => `http://${host}:${s.port}`;
+    address.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Address')),
+      h('ul', { class: 'copy-list' }, copyRow('On this computer', url('localhost'), 'Address copied'),
+        s.addresses.map((a) => copyRow('From other computers', url(a), 'Address copied'))));
+    limits.replaceChildren(h('summary', null, h('h2', null, 'Limits'), h('span', { class: 'quiet' }, 'How much work the server takes on at once')),
+      h('p', { class: 'quiet' }, 'Change these in the .env file, then restart RM Server.'),
+      h('div', { class: 'scroll' }, h('table', null, h('thead', null, h('tr', null, h('th', null, 'Limit'), h('th', null, 'Now'), h('th', null, 'Name in .env'))),
+        h('tbody', null, LIMITS.map(([k, env, label, fmt]) => h('tr', null, h('td', null, label), h('td', null, h('strong', null, fmt ? fmt(s.limits[k]) : num(s.limits[k]))), h('td', null, h('code', null, env))))))));
+    files.replaceChildren(h('summary', null, h('h2', null, 'Files and cache'), h('span', { class: 'quiet' }, `${s.host}, ${s.platform}`)),
+      h('ul', { class: 'copy-list' }, copyRow('APIs file', s.paths.apis, 'Path copied'), copyRow('Logs folder', s.paths.logs, 'Path copied'),
+        h('li', null, h('div', null, h('span', null, 'Cached answers'), h('span', { class: 'quiet' }, 'Clear them when a caller must see fresh data right now.')),
+          h('button', { type: 'button', class: 'btn small', onclick: clearCache }, 'Clear cache'))));
   }
   async function loadHistory() {
     const { data } = await api('/history', { signal });
-    history.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Changed and deleted APIs')), data.length
+    history.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Changed and deleted APIs'), h('p', { class: 'quiet' }, 'Old versions stay here, so a mistake can be undone.')), data.length
       ? h('div', { class: 'scroll short' }, h('table', null, h('tbody', null, data.map((v) => h('tr', null,
-        h('td', null, h('strong', null, v.api.name)), h('td', null, v.action === 'deleted' ? 'Deleted' : 'Changed'), h('td', { class: 'quiet' }, dateTime(v.at)),
+        h('td', null, h('strong', null, v.api.name)), h('td', null, h('span', { class: `tag ${v.action === 'deleted' ? 'gone' : ''}` }, v.action === 'deleted' ? 'Deleted' : 'Changed')), h('td', { class: 'quiet' }, dateTime(v.at)),
         h('td', { class: 'n' }, h('button', { class: 'btn small', onclick: action(async () => {
           if (!(await confirmBox(`Bring back this version of ${v.api.name}?`, 'It goes live straight away. The current version stays in this list.', 'Bring back', false))) return;
           await post(`/history/${v.id}/restore`);

@@ -97,6 +97,7 @@ fn status_text(status: u16) -> &'static str {
         500 => "Internal Server Error",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
+        507 => "Insufficient Storage",
         _ => "Error",
     }
 }
@@ -120,6 +121,8 @@ pub enum DbError {
     /// The link broke, as opposed to SQL Server rejecting the query
     Link(String),
     Sql { number: u32, line: u32, state: u8, class: u8, procedure: String, message: String },
+    /// A large answer could not be written to this PC's disk
+    Disk(String),
     Other(String),
 }
 
@@ -132,7 +135,7 @@ impl DbError {
         match self {
             DbError::QueueTimeout(ms) => format!("No free query slot after {ms}ms"),
             DbError::QueryTimeout(ms) => format!("Stopped after {} seconds", (*ms as f64 / 100.0).round() / 10.0),
-            DbError::StoreNotFound(m) | DbError::CatalogUnavailable(m) | DbError::Link(m) | DbError::Other(m) => m.clone(),
+            DbError::StoreNotFound(m) | DbError::CatalogUnavailable(m) | DbError::Link(m) | DbError::Disk(m) | DbError::Other(m) => m.clone(),
             DbError::Connect { message, .. } | DbError::Sql { message, .. } => message.clone(),
         }
     }
@@ -198,6 +201,9 @@ impl DbError {
                 err.sql = Some(json!({ "number": number, "line": line, "state": state, "procedure": procedure }));
                 err
             }
+            DbError::Disk(m) => ApiError::new(507, "ANSWER_TOO_LARGE", "The answer is too large for the free space on the RM Server PC")
+                .detail(m)
+                .hint("Free some disk space on that PC, or ask for fewer days, columns or stores."),
             DbError::Other(m) => ApiError::new(500, "INTERNAL_ERROR", format!("Failed to run API: {api}")).detail(m),
         }
     }

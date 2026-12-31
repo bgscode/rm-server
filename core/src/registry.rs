@@ -32,6 +32,8 @@ pub struct Api {
     pub timeout_ms: Option<u64>,
     pub updated_at: String,
     pub read_only: bool,
+    /// Connection ids it runs on together. Empty means one store, named by the caller.
+    pub stores: Vec<String>,
 }
 
 impl Api {
@@ -49,9 +51,24 @@ impl Api {
             timeout_ms: num("timeoutMs"),
             updated_at: text("updatedAt"),
             read_only: is_read_only(&sql),
+            stores: a.get("stores").map_or(vec![], store_ids),
             sql,
         }
     }
+}
+
+pub fn store_ids(v: &Value) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let ids = v.as_array().into_iter().flatten().filter_map(js_string).map(|s| s.trim().to_string());
+    ids.filter(|s| !s.is_empty() && seen.insert(s.clone())).collect()
+}
+
+/// One call must never change many databases at once.
+pub fn check_many(stores: &[String], sql: &str) -> Result<(), ApiError> {
+    if !stores.is_empty() && !is_read_only(sql) {
+        return Err(ApiError::invalid("An API that runs on several stores can only read data. Use a plain SELECT, or switch it to one store"));
+    }
+    Ok(())
 }
 
 fn str_of<'a>(a: &'a Json, key: &str) -> &'a str {
@@ -151,8 +168,18 @@ fn clean_folder(folder: &str) -> Result<String, ApiError> {
 fn name_folder(api: &Json) -> String {
     str_of(api, "name").rsplit_once('/').map_or(String::new(), |(f, _)| f.to_string())
 }
+/// The group "/" keeps matka/customer-info outside every folder.
 fn folder_of(api: &Json) -> String {
-    clean_folder(str_of(api, "group")).ok().filter(|f| !f.is_empty()).unwrap_or_else(|| name_folder(api))
+    let group = str_of(api, "group").trim();
+    if group.is_empty() { name_folder(api) } else { clean_folder(group).unwrap_or_default() }
+}
+/// What to save as the group so that the API sits in this folder; empty is outside every folder.
+fn put_folder(api: &mut Json, folder: &str) {
+    let own = folder == name_folder(api);
+    put(api, "group", (!own).then(|| json!(if folder.is_empty() { "/" } else { folder })));
+}
+fn parent_of(folder: &str) -> &str {
+    folder.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 fn inside(folder: &str, parent: &str) -> bool {
     folder.strip_prefix(parent).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -169,9 +196,16 @@ fn put(api: &mut Json, key: &str, value: Option<Value>) {
 fn put_options(api: &mut Json, input: &Json) -> Result<(), ApiError> {
     put(api, "cacheSeconds", limit(input.get("cacheSeconds"), 86400, "Cache seconds")?);
     put(api, "timeoutMs", limit(input.get("timeoutMs"), 600_000, "Time limit")?);
-    let folder = clean_folder(&input.get("group").and_then(js_string).unwrap_or_default())?;
-    put(api, "group", (!folder.is_empty()).then(|| json!(folder)));
+    let group = input.get("group").and_then(js_string).unwrap_or_default();
+    match clean_folder(&group)? {
+        folder if folder.is_empty() && group.trim().is_empty() => put(api, "group", None),
+        folder if folder.is_empty() => put_folder(api, ""),
+        folder => put(api, "group", Some(json!(folder))),
+    }
     put(api, "methods", clean_methods(input.get("methods"))?);
+    let stores = input.get("stores").map_or(vec![], store_ids);
+    check_many(&stores, str_of(api, "sql"))?;
+    put(api, "stores", (!stores.is_empty()).then(|| json!(stores)));
     Ok(())
 }
 
@@ -184,7 +218,7 @@ fn new_id() -> Value {
 
 /// Keys missing from a backup or an old version mean "off", not "keep the present value".
 fn with_options_off(input: &Json) -> Json {
-    let mut all: Json = ["cacheSeconds", "timeoutMs", "group", "methods"].map(|k| (k.to_string(), Value::Null)).into_iter().collect();
+    let mut all: Json = ["cacheSeconds", "timeoutMs", "group", "methods", "stores"].map(|k| (k.to_string(), Value::Null)).into_iter().collect();
     all.extend(input.clone());
     all
 }
@@ -506,7 +540,31 @@ impl Registry {
         if made_here {
             self.save_folders(next)?;
         }
+        self.keep_folder(&s, parent_of(&source))?;
         Ok(moved)
+    }
+
+    /// Put one API in a folder; empty takes it out of every folder. Its address stays the same.
+    pub fn move_api(&self, id: &str, folder: &str) -> Result<Json, ApiError> {
+        let mut s = self.fresh();
+        let i = s.position(id)?;
+        let from = folder_of(&s.apis[i]);
+        let mut apis = s.apis.clone();
+        put_folder(&mut apis[i], &clean_folder(folder)?);
+        let moved = apis[i].clone();
+        self.save(&mut s, apis)?;
+        self.keep_folder(&s, &from)?;
+        Ok(moved)
+    }
+
+    /// A folder stays when the last thing in it is moved out.
+    fn keep_folder(&self, s: &State, folder: &str) -> Result<(), ApiError> {
+        let mut made = self.folders();
+        if folder.is_empty() || made.iter().cloned().chain(s.apis.iter().map(folder_of)).any(|f| inside(&f, folder)) {
+            return Ok(());
+        }
+        made.push(folder.to_string());
+        self.save_folders(made)
     }
 
     /// Only an empty folder can be deleted, so APIs are never lost with it.
@@ -524,7 +582,7 @@ impl Registry {
             return Err(ApiError::not_found("Folder not found"));
         }
         // Keep the folder around it, which may only exist because of this one.
-        let parent = source.rsplit_once('/').map_or(String::new(), |(p, _)| p.to_string());
+        let parent = parent_of(&source).to_string();
         self.save_folders(made.into_iter().filter(|f| *f != source).chain([parent]))
     }
 
@@ -640,7 +698,9 @@ mod tests {
         assert_eq!(r.create_folder("box / inner").unwrap(), "box/inner");
         assert_eq!(r.create_folder("Box").unwrap_err().code, "CONFLICT");
         r.rename_folder("box", "crate").unwrap();
-        assert_eq!(r.folders(), ["crate/inner"]);
+        // "Shop" lost its only folder above, and stays.
+        assert_eq!(r.folders(), ["Shop", "crate/inner"]);
+        r.remove_folder("Shop").unwrap();
         assert_eq!(r.remove_folder("crate").unwrap_err().code, "CONFLICT");
         let b = make(&r, "b", Some("crate/inner"));
         assert_eq!(r.remove_folder("crate/inner").unwrap_err().code, "CONFLICT");
@@ -649,6 +709,45 @@ mod tests {
         assert_eq!(r.folders(), ["crate"]);
         r.remove_folder("crate").unwrap();
         assert_eq!(r.remove_folder("crate").unwrap_err().code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn apis_move_between_folders_and_out_of_them() {
+        let r = registry("move");
+        let (a, b) = (make(&r, "a", None), make(&r, "matka/b", None));
+        r.move_api(&a, "Sales/Bills").unwrap();
+        assert_eq!(group(&r, "a").as_deref(), Some("Sales/Bills"));
+        r.move_api(&a, "").unwrap();
+        assert_eq!((group(&r, "a"), r.folders()), (None, vec!["Sales/Bills".to_string()]));
+
+        // The name alone would put this one in "matka".
+        r.move_api(&b, "").unwrap();
+        assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
+        r.update(&b, &obj(json!({"description":"d"}))).unwrap();
+        assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
+        r.rename_folder("matka", "Games").unwrap();
+        assert_eq!(group(&r, "matka/b").as_deref(), Some("/"));
+        assert!(r.find("matka/b").is_some());
+        r.move_api(&b, "matka").unwrap();
+        assert_eq!(group(&r, "matka/b"), None);
+        r.update(&b, &obj(json!({"group":"/"}))).unwrap();
+        r.update(&b, &obj(json!({"name":"b"}))).unwrap();
+        assert_eq!(group(&r, "b"), None);
+        assert!(r.history().iter().all(|h| h["action"] == "changed") && r.history().len() == 3);
+        assert_eq!(r.move_api("nope", "x").unwrap_err().code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn several_stores_are_kept_and_only_read() {
+        let r = registry("stores");
+        let api = r.create(&obj(json!({"name":"many","sql":"SELECT 1","stores":["c1"," c2 ","c1",""]}))).unwrap();
+        let id = str_of(&api, "id");
+        assert_eq!(r.find("many").unwrap().stores, ["c1", "c2"]);
+        r.update(id, &obj(json!({"description":"d"}))).unwrap();
+        assert_eq!(r.find("many").unwrap().stores.len(), 2);
+        assert_eq!(r.update(id, &obj(json!({"sql":"DELETE FROM X"}))).unwrap_err().code, "VALIDATION");
+        r.update(id, &obj(json!({"stores":[],"sql":"DELETE FROM X"}))).unwrap();
+        assert!(r.find("many").unwrap().stores.is_empty());
     }
 
     #[test]

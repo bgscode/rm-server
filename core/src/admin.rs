@@ -5,7 +5,7 @@ use crate::errors::ApiError;
 use crate::http::{json_response, read_json, text_response, Ctx, Server, VERSION};
 use crate::metrics::{is_day, local_day, Filter};
 use crate::params::{js_string, truthy, Input, TOKENS, TYPES};
-use crate::registry::{Api, METHODS};
+use crate::registry::{check_many, store_ids, Api, METHODS};
 use crate::runner;
 use crate::sql_text::{is_read_only, used_params};
 use axum::body::Body;
@@ -19,6 +19,8 @@ use std::sync::Arc;
 
 static UI: Dir = include_dir!("$CARGO_MANIFEST_DIR/../ui");
 const TEST_ROWS: usize = 200;
+/// The same when a test runs on several stores, shared out between them
+const TEST_ROWS_MANY: usize = 5000;
 
 type Json = Map<String, Value>;
 
@@ -245,6 +247,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             reg.remove(id)?;
             ok(json!({ "message": "API deleted" }))
         }
+        ("POST", ["apis", id, "move"]) => ok(json!({ "message": "API moved", "data": with_endpoints(reg.move_api(id, &text("folder"))?) })),
         ("POST", ["folders"]) => Ok(json_response(201, &json!({ "message": "Folder created", "folder": reg.create_folder(&text("name"))? }))),
         ("POST", ["folders", "delete"]) => {
             reg.remove_folder(&text("name"))?;
@@ -260,13 +263,16 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
                 return Err(ApiError::invalid("Write some SQL first"));
             }
             let read_only = is_read_only(&sql);
+            let stores = store_ids(&body["stores"]);
+            check_many(&stores, &sql)?;
             if !read_only && !body.get("confirmWrite").is_some_and(truthy) {
                 return Err(ApiError::new(409, "CONFIRM_WRITE", "This SQL can change data in the store’s database"));
             }
             let name = Some(text("name")).filter(|n| !n.is_empty()).unwrap_or_else(|| "test".into());
             let timeout_ms = text("timeoutMs").parse::<f64>().ok().filter(|n| *n > 0.0).map(|n| n as u64);
-            let api = Api { name, sql, read_only, timeout_ms, ..Default::default() };
-            let answer = runner::test(srv, api, &body["params"], &body["values"], TEST_ROWS).await;
+            let keep = if stores.is_empty() { TEST_ROWS } else { (TEST_ROWS_MANY / stores.len()).max(20) };
+            let api = Api { name, sql, read_only, timeout_ms, stores, ..Default::default() };
+            let answer = runner::test(srv, api, &body["params"], &body["values"], keep).await;
             Ok(text_response(200, "application/json; charset=utf-8", answer))
         }
         ("GET", ["export"]) => {

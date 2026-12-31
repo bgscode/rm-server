@@ -18,6 +18,7 @@ serde_json = { version = "1.0.158", features = ["preserve_order"] }
 sha2 = "0.11.3"
 socket2 = "0.6.7"
 sysinfo = "0.40.5"
+tempfile = "3.27.0"
 tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "fs"] }
 tokio-util = { version = "0.7.20", features = ["compat"] }
 uuid = { version = "1.30.1", features = ["v4"] }

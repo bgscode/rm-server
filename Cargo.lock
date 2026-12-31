@@ -3354,6 +3354,7 @@ dependencies = [
  "sha2",
  "socket2",
  "sysinfo",
+ "tempfile",
  "tiberius",
  "tokio",
  "tokio-util",

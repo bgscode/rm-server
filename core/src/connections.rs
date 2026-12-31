@@ -59,6 +59,25 @@ impl Connection {
         [code, name, &self.name].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
     }
 
+    pub fn year(&self) -> &str {
+        &self.fiscal[0]
+    }
+
+    fn in_year(&self, fy: &str) -> bool {
+        self.fiscal.iter().any(|f| norm(f) == norm(fy))
+    }
+
+    fn of_store(&self, key: &str) -> bool {
+        norm(&self.store_id) == key || self.store.iter().any(|s| norm(s) == key)
+    }
+
+    /// Whether a caller's `store` (one name, or several with commas) and year mean this connection.
+    pub fn wanted(&self, stores: &str, fy: Option<&str>) -> bool {
+        let named = |key: String| !key.is_empty() && (self.of_store(&key) || [&self.id, &self.name, &self.db_name].iter().any(|s| norm(s) == key));
+        let by_store = stores.trim().is_empty() || named(norm(stores)) || stores.split(',').any(|s| named(norm(s)));
+        by_store && fy.filter(|f| !f.trim().is_empty()).is_none_or(|f| self.in_year(f))
+    }
+
     pub fn long_name(&self) -> String {
         [&self.store[1], &self.name, &self.id].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_default()
     }
@@ -333,11 +352,11 @@ fn pick(list: &List, store: &str, fiscal_year: Option<&str>) -> Option<Arc<Conne
         return None;
     }
     let fy = fiscal_year.map(norm).filter(|f| !f.is_empty()).unwrap_or_else(|| "live".into());
-    let in_year = |c: &&Arc<Connection>| c.fiscal.iter().any(|f| norm(f) == fy);
+    let in_year = |c: &&Arc<Connection>| c.in_year(&fy);
     if let Some(c) = list.iter().find(|c| norm(&c.id) == key) {
         return Some(c.clone());
     }
-    let of_store: Vec<_> = list.iter().filter(|c| norm(&c.store_id) == key || c.store.iter().any(|s| norm(s) == key)).collect();
+    let of_store: Vec<_> = list.iter().filter(|c| c.of_store(&key)).collect();
     if !of_store.is_empty() {
         return of_store.into_iter().find(in_year).cloned();
     }
@@ -365,6 +384,8 @@ mod tests {
         assert_eq!(id("C2", None).as_deref(), Some("c2"));
         assert_eq!(id("db2", None).as_deref(), Some("c2"));
         assert_eq!(id("nope", None), None);
+        assert!(list[0].wanted("", None) && list[0].wanted("zz, a01", None) && list[0].wanted("Main", Some("live")));
+        assert!(!list[0].wanted("zz", None) && !list[0].wanted("a01", Some("2024-25")) && !list[0].wanted(",", None));
         assert_eq!(list[0].hosts().len(), 1);
         assert!(!serde_json::to_string(&list[0].public()).unwrap().contains("password"));
     }

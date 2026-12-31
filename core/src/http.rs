@@ -157,7 +157,7 @@ impl Server {
         Arc::new(Server {
             registry: Registry::open(dir.join("apis.json"), seed),
             metrics: Metrics::open(dir.join("logs"), limits.log_memory, limits.log_retention_days),
-            db: Db::new(limits.clone(), catalog.clone()),
+            db: Db::new(limits.clone(), catalog.clone(), dir.clone()),
             catalog,
             auth: Auth::new(settings.get("RM_API_KEY")),
             cache: Mutex::new(Cache::new(limits.cache_max_bytes)),

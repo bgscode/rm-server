@@ -9,6 +9,7 @@ use crate::settings::Limits;
 use futures_util::stream::{FuturesUnordered, StreamExt};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -109,6 +110,8 @@ struct Store {
 }
 
 pub struct Db {
+    /// Where large answers wait while they are sent
+    dir: PathBuf,
     limits: Limits,
     pub catalog: Arc<Catalog>,
     gate: Gate,
@@ -124,7 +127,7 @@ pub struct Job<'a> {
     pub binds: &'a [Bind],
     pub timeout_ms: u64,
     pub read_only: bool,
-    /// Rows to keep separately, for the Test panel
+    /// Keep only this many rows, for the Test panel; 0 keeps all
     pub keep: usize,
 }
 
@@ -188,7 +191,7 @@ async fn open(c: &Connection, address: &str, limits: &Limits, timeout_ms: u64) -
 }
 
 /// Run one query and turn its first result into JSON.
-async fn fetch(conn: &mut Conn, sql: &str, binds: &[Bind], keep: usize) -> Result<Rows, DbError> {
+async fn fetch(conn: &mut Conn, sql: &str, binds: &[Bind], keep: usize, dir: &Path) -> Result<Rows, DbError> {
     // The SQL runs through sp_executesql with the parameters' own names and types, so
     // indexes are used as if the values were typed in, and error line numbers match the editor.
     let mut call = String::from("EXEC sp_executesql @P1");
@@ -226,7 +229,10 @@ async fn fetch(conn: &mut Conn, sql: &str, binds: &[Bind], keep: usize) -> Resul
                     rows.columns(m.columns());
                 }
             }
-            QueryItem::Row(r) if Some(r.result_index()) == first => rows.push(&r),
+            QueryItem::Row(r) if Some(r.result_index()) == first => {
+                rows.push(&r);
+                rows.make_room(dir).await.map_err(|e| DbError::Disk(e.to_string()))?;
+            }
             QueryItem::Row(_) => {}
         }
     }
@@ -263,8 +269,9 @@ impl Drop for Lease {
 }
 
 impl Db {
-    pub fn new(limits: Limits, catalog: Arc<Catalog>) -> Arc<Db> {
+    pub fn new(limits: Limits, catalog: Arc<Catalog>, dir: PathBuf) -> Arc<Db> {
         let db = Arc::new(Db {
+            dir,
             gate: Gate::new(limits.max_concurrent_queries),
             limits,
             catalog,
@@ -363,6 +370,24 @@ impl Db {
             attempts: attempts.clone(),
             retry_after_sec: Some(left.div_ceil(1000).max(1)),
         })
+    }
+
+    /// The last error of a store known to be down, for requests that ask many stores and must not
+    /// wait for a dead one. When its pause is over it is tried again on the side, for the next request.
+    pub fn known_down(self: &Arc<Self>, c: &Arc<Connection>) -> Option<DbError> {
+        let store = self.store(&c.id);
+        let (error, due) = {
+            let h = lock(&store.health);
+            if h.state != "down" || h.fingerprint != c.fingerprint() {
+                return None;
+            }
+            (h.error.clone()?, h.paused_until <= now_ms())
+        };
+        if due && store.connecting.try_lock().is_ok() {
+            let (db, c) = (self.clone(), c.clone());
+            tokio::spawn(async move { db.link(&c, &c.id, None, false).await.map(|_| ()) });
+        }
+        Some(error)
     }
 
     /// Try VPN and static address together; the first that works is kept.
@@ -483,7 +508,7 @@ impl Db {
 
     async fn query(self: &Arc<Self>, mut lease: Lease, sql: &str, binds: &[Bind], timeout_ms: u64, keep: usize) -> Result<Rows, DbError> {
         let conn = lease.conn.as_mut().expect("a lease has a connection until it is returned");
-        match tokio::time::timeout(Duration::from_millis(timeout_ms), fetch(conn, sql, binds, keep)).await {
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), fetch(conn, sql, binds, keep, &self.dir)).await {
             Err(_) => Err(DbError::QueryTimeout(timeout_ms)), // dropping the lease stops the query
             Ok(result) => {
                 // After an error in SQL that writes, a half-open transaction must not reach the next caller.
@@ -603,7 +628,7 @@ impl Db {
         json!({
             "state": if h.state.is_empty() { "unknown" } else { h.state },
             "host": h.host, "hostKind": h.host_kind, "since": some(h.since), "fails": h.fails,
-            "retryAt": some(h.paused_until), "error": h.error.map(|e| e.message()),
+            "retryAt": some(h.paused_until), "auth": h.error.as_ref().is_some_and(|e| e.is_auth()), "error": h.error.map(|e| e.message()),
             "active": store.as_ref().map_or(0, |s| s.gate.active()),
             "waiting": store.as_ref().map_or(0, |s| s.gate.waiting()),
         })

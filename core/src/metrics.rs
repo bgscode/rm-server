@@ -33,6 +33,9 @@ pub struct Record {
     pub api: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub store: Option<String>,
+    /// For a request that ran on several stores: how many, and which of them failed
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stores: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub params: Option<Map<String, Value>>,
     pub status: u16,

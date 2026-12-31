@@ -1,6 +1,8 @@
 //! SQL Server rows → JSON text, in exactly the shape earlier versions sent.
+use crate::spool::{Piece, Spill, IN_MEMORY};
 use chrono::{DateTime, SecondsFormat};
 use std::fmt::Write;
+use std::path::Path;
 use tiberius::{Column, ColumnData, Row};
 
 const DAY_MS: i64 = 86_400_000;
@@ -12,15 +14,17 @@ const CHUNKED: [&str; 2] = ["JSON_F52E2B61-18A1-11d1-B105-00805F49916B", "XML_F5
 
 #[derive(Default)]
 pub struct Rows {
-    /// Comma-separated JSON objects, without the brackets
+    /// Comma-separated JSON objects, without the brackets. The start may be in `spill` already.
     pub json: String,
+    spill: Option<Spill>,
     pub count: usize,
-    /// Length of `json` after each of the first rows, up to `keep`
-    ends: Vec<usize>,
+    /// Size of all rows as JSON, kept or not
+    pub bytes: usize,
+    /// Only this many rows are kept, the rest just counted; 0 keeps all
     keep: usize,
     /// Each output key with the columns that share it
     keys: Vec<(String, Vec<usize>)>,
-    chunks: Option<String>,
+    chunked: bool,
 }
 
 fn quote(out: &mut String, text: &str) {
@@ -42,18 +46,22 @@ impl Rows {
             }
         }
         if columns.len() == 1 && CHUNKED.contains(&columns[0].name()) {
-            self.chunks = Some(String::new());
+            self.chunked = true;
+            self.json = format!("{{{}:\"", self.keys[0].0);
         }
     }
 
     pub fn push(&mut self, row: &Row) {
         let cells: Vec<&ColumnData> = row.cells().map(|(_, d)| d).collect();
-        if let Some(chunks) = &mut self.chunks {
+        if self.chunked {
             if let Some(ColumnData::String(Some(s))) = cells.first() {
-                chunks.push_str(s);
+                let mut text = String::new();
+                quote(&mut text, s);
+                self.json.push_str(&text[1..text.len() - 1]);
             }
             return;
         }
+        let start = self.json.len();
         if self.count > 0 {
             self.json.push(',');
         }
@@ -79,30 +87,39 @@ impl Rows {
             }
         }
         self.json.push('}');
-        self.end_row();
+        self.count += 1;
+        self.bytes += self.json.len() - start;
+        if self.keep > 0 && self.count > self.keep {
+            self.json.truncate(start);
+        }
     }
 
-    fn end_row(&mut self) {
-        self.count += 1;
-        if self.count <= self.keep {
-            self.ends.push(self.json.len());
+    /// Move what has been read to disk once it is large, so memory use does not grow with the answer.
+    pub async fn make_room(&mut self, dir: &Path) -> std::io::Result<()> {
+        if self.keep > 0 || self.json.len() < IN_MEMORY {
+            return Ok(());
         }
+        let spill = match self.spill.take() {
+            Some(s) => s,
+            None => Spill::new(dir)?,
+        };
+        let text = std::mem::replace(&mut self.json, String::with_capacity(IN_MEMORY + IN_MEMORY / 8));
+        self.bytes += if self.chunked { text.len() } else { 0 };
+        self.spill = Some(spill.write(text).await?);
+        Ok(())
+    }
+
+    /// All rows, in order
+    pub fn into_pieces(self) -> Vec<Piece> {
+        self.spill.map(Spill::piece).into_iter().chain([Piece::text(self.json)]).collect()
     }
 
     pub fn finish(&mut self) {
-        if let Some(text) = self.chunks.take() {
-            self.json.push('{');
-            self.json.push_str(&self.keys[0].0);
-            self.json.push(':');
-            quote(&mut self.json, &text);
-            self.json.push('}');
-            self.end_row();
+        if self.chunked {
+            self.json.push_str("\"}");
+            self.count = 1;
+            self.bytes += self.json.len();
         }
-    }
-
-    /// The first `keep` rows
-    pub fn head(&self) -> &str {
-        &self.json[..self.ends.last().copied().unwrap_or(0)]
     }
 }
 

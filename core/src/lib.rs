@@ -14,6 +14,7 @@ mod registry;
 mod rows;
 mod runner;
 pub mod settings;
+mod spool;
 mod sql_text;
 
 pub use admin::alerts;

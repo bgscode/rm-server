@@ -120,7 +120,8 @@ export function duration(sec) {
   if (sec < 60) return `${Math.max(0, Math.round(sec))} sec`;
   if (sec < 3600) return `${Math.floor(sec / 60)} min`;
   if (sec < 86400) return `${Math.floor(sec / 3600)} h ${Math.floor((sec % 3600) / 60)} min`;
-  return `${Math.floor(sec / 86400)} days ${Math.floor((sec % 86400) / 3600)} h`;
+  const days = Math.floor(sec / 86400);
+  return `${days} ${days === 1 ? 'day' : 'days'} ${Math.floor((sec % 86400) / 3600)} h`;
 }
 export const ago = (t) => (t ? (Date.now() - t < 5000 ? 'just now' : `${duration((Date.now() - t) / 1000)} ago`) : 'never');
 
