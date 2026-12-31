@@ -8,9 +8,9 @@ version = "3.0.0"
 edition = "2021"
 
 [profile.release]
-opt-level = 3
-lto = "thin"
 strip = true
+# No LTO: it re-optimizes every library on each build, which took most of the build time.
+lto = "off"
 
 # Quick builds for trying things out
 [profile.quick]

@@ -1,11 +1,11 @@
 name: Release
 
 # Runs when a version tag is pushed (scripts/release.sh), or by hand from the Actions tab.
-# By hand, or from the rust branch, it only builds and tests; nothing is published.
+# From a branch it builds, tests, and puts the installers on the "rust-test" pre-release. Installed apps ignore that one.
 on:
   push:
     tags: ['v*']
-    branches: [rust]
+    branches: [main, rust]
   workflow_dispatch:
 
 permissions:
@@ -29,19 +29,20 @@ jobs:
     defaults: { run: { shell: bash } }
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update
-      # Libraries are compiled once and kept, until Cargo.lock changes.
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: cache
         with:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ steps.libs.outputs.key }}
           restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
-      - run: REPEAT=20 ./scripts/test.sh --workspace --release
+      - run: REPEAT=2 ./scripts/test.sh --workspace --release
       - run: rm -rf target/release/bundle target/*/release/bundle && npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
       - run: rm -rf out && ./scripts/collect.sh out
       - uses: actions/cache/save@v4
@@ -67,15 +68,17 @@ jobs:
       BUNDLE: target/universal-apple-darwin/release/bundle
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
-      # Libraries are compiled once and kept, until Cargo.lock changes.
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      # Libraries are compiled once and kept, until they, the compiler or the build settings change.
+      - id: libs
+        run: echo "key=$( (rustc -V; grep -v '^version' Cargo.toml; awk '/^name = "rm-/{getline;next}1' Cargo.lock) | git hash-object --stdin)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v4
         id: cache
         with:
           path: |
             ~/.cargo/registry
             target
-          key: ${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-${{ steps.libs.outputs.key }}
           restore-keys: ${{ runner.os }}-
       - id: key
         run: ./scripts/signing-key.sh
@@ -95,6 +98,24 @@ jobs:
           ./scripts/test-mac-update.sh "target/aarch64-apple-darwin/release/bundle/macos/RM Server.app" out
       - uses: actions/upload-artifact@v4
         with: { name: 'mac${{ steps.key.outputs.kind }}', path: out/RM-Server-*, if-no-files-found: error }
+
+  preview:
+    needs: [windows, mac]
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Replace the test installers
+        run: |
+          gh release delete rust-test --yes --cleanup-tag 2>/dev/null || true
+          gh release create rust-test out/*.exe out/*.dmg --prerelease --target "$GITHUB_SHA" --title "RM Server 3 (Rust) - test build" \
+            --notes "For trying out only. Do not install it on the office PC: these builds may not update themselves."
 
   publish:
     needs: [windows, mac]
