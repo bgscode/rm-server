@@ -16,6 +16,7 @@ export function h(tag, props, ...children) {
 const ICONS = {
   overview: 'M4 20V10M10 20V4M16 20v-8M22 20v-5',
   apis: 'M8 6l-6 6 6 6M16 6l6 6-6 6',
+  keys: 'M8 11a4 4 0 100 8 4 4 0 000-8zM10.8 12.2L20 3M16 7l3 3',
   requests: 'M4 6h16M4 12h16M4 18h10',
   stores: 'M3 10l2-6h14l2 6M4 10v10h16V10M9 20v-6h6v6',
   system: 'M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3',

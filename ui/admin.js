@@ -3,6 +3,7 @@ import { hideTip } from './js/charts.js';
 import overview from './js/overview.js';
 import apis from './js/apis.js';
 import alerts from './js/alerts.js';
+import keys from './js/keys.js';
 import requests from './js/requests.js';
 import stores from './js/stores.js';
 import system from './js/system.js';
@@ -10,6 +11,7 @@ import system from './js/system.js';
 const PAGES = {
   overview: ['Overview', overview],
   apis: ['APIs', apis],
+  keys: ['API keys', keys],
   requests: ['Requests', requests],
   stores: ['Stores', stores],
   alerts: ['Alerts', alerts],

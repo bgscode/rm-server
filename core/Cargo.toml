@@ -12,7 +12,7 @@ hex = "0.4.3"
 hmac = "0.13.0"
 include_dir = "0.7.4"
 regex = "1.13.2"
-reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json"] }
+reqwest = { version = "0.13.6", default-features = false, features = ["rustls", "json", "gzip"] }
 ryu-js = "1.0.4"
 serde_json = { version = "1.0.158", features = ["preserve_order"] }
 sha2 = "0.11.3"

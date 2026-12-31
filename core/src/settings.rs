@@ -100,6 +100,7 @@ impl Settings {
             log_retention_days: self.num("LOG_RETENTION_DAYS", 14),
             log_memory: self.num("LOG_MEMORY", 5_000),
             connections_refresh_cooldown_ms: self.num("CONNECTIONS_REFRESH_COOLDOWN_MS", 300_000),
+            yonolight_check_s: self.num("YONOLIGHT_CHECK_SECONDS", 60).clamp(30, 600),
             db_port: self.num("DB_PORT", 1433) as u16,
         }
     }
@@ -127,12 +128,20 @@ pub struct Limits {
     pub log_retention_days: u64,
     pub log_memory: u64,
     pub connections_refresh_cooldown_ms: u64,
+    /// How soon a new password, address or store in Yonolight is used here
+    pub yonolight_check_s: u64,
     pub db_port: u16,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yonolight_is_asked_every_half_to_ten_minutes() {
+        let every = |v: &str| Settings::load(None, &std::env::temp_dir()).with("YONOLIGHT_CHECK_SECONDS", v).limits().yonolight_check_s;
+        assert_eq!([every(""), every("30"), every("600"), every("1"), every("9999")], [60, 30, 600, 30, 600]);
+    }
 
     #[test]
     fn changing_the_env_file_keeps_the_rest() {

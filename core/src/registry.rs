@@ -418,11 +418,6 @@ impl Registry {
         self.lock().apis.clone()
     }
 
-    /// Whether any API needs to know about new stores.
-    pub fn follows_all_stores(&self) -> bool {
-        self.lock().by_name.values().any(|a| a.enabled && on_all_stores(&a.stores))
-    }
-
     pub fn live_names(&self) -> Vec<String> {
         self.lock().by_name.values().filter(|a| a.enabled).map(|a| a.name.clone()).collect()
     }
@@ -821,10 +816,8 @@ mod tests {
     #[test]
     fn all_stores_stands_alone_and_only_reads() {
         let r = registry("all-stores");
-        assert!(!r.follows_all_stores());
         let id = id_of(&r.create(&obj(json!({"name":"every","sql":"SELECT 1","stores":["c1","*"]}))).unwrap());
         assert_eq!(r.find("every").unwrap().stores, [ALL_STORES]);
-        assert!(r.follows_all_stores());
         assert_eq!(r.update(&id, &obj(json!({"sql":"DELETE FROM X"})), "Asha").unwrap_err().code, "VALIDATION");
     }
 }

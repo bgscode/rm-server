@@ -74,7 +74,7 @@ Tray icon par right click karke **Open RM Server** chunein, ya browser mein http
 5. **Test** mein store ka code aur value daalein, phir **Run test**. Data ya error wahin dikhega. SQL ki galat line laal ho jati hai.
 6. Sahi ho to **Create API** dabayein.
 
-API setup wali key se chalti hai. Kisi ko alag key deni ho to **API keys** tab mein banayein, dekhein [API keys](#api-keys).
+API setup wali key se chalti hai. Kisi ko alag key deni ho to **API keys** page par banayein, dekhein [API keys](#api-keys).
 
 SQL data badalne wali ho (UPDATE, DELETE, INSERT) to test se pehle app poochti hai, kyunki woh asli database par chalti hai.
 
@@ -107,7 +107,7 @@ Normal API ek hi store par chalti hai, jiska naam call mein aata hai. Ek hi call
 - Call mein `store` bhejne ki zaroorat nahi. Sirf kuch stores chahiye to `store=BV2,ME` bhejein. Wo stores API ki chuni hui list mein hone chahiye.
 - Koi store band ho to baaki ka data phir bhi aata hai. Band hone ke baad pehli call mein 30 second tak lag sakte hain, uske baad uska error turant aata hai aur app use peeche se dobara try karti rehti hai.
 - Aisi API sirf data padh sakti hai (SELECT). Data badalne wali SQL ek hi store par chalti hai.
-- Naya store khulne par use list mein khud jodna padta hai. Har store chahiye to **All stores** chunein: naya store Yonolight mein aane ke aadhe ghante ke andar apne aap jud jata hai, aur hata hua store nikal jata hai. Kisi purane saal ke liye call mein `fy=2024-25` bhejein.
+- Naya store khulne par use list mein khud jodna padta hai. Har store chahiye to **All stores** chunein: naya store Yonolight mein aane ke 1 minute ke andar apne aap jud jata hai, aur hata hua store nikal jata hai. Kisi purane saal ke liye call mein `fy=2024-25` bhejein.
 
 ### Folders
 
@@ -193,15 +193,15 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 |---|---|---|---|
 | 400 | `PARAM_MISSING` | Zaroori value nahi bheji | `message` mein likhi value bhejein |
 | 400 | `PARAM_INVALID` | Value galat type ki hai | Sahi number ya date bhejein |
-| 400 | `STORE_NOT_FOUND` | Store list mein nahi mila | Code dekhein. Naya store ho to **Stores** par **Refresh from Yonolight** dabayein |
+| 400 | `STORE_NOT_FOUND` | Store list mein nahi mila | Code dekhein. Naya store Yonolight mein aane ke 1 minute ke andar yahan aa jata hai |
 | 401 | `API_KEY_MISSING`, `API_KEY_INVALID` | Key nahi bheji ya galat hai | `X-API-Key` header dekhein |
-| 403 | `API_NOT_ALLOWED` | Ye key is API ki nahi hai | API ke **API keys** tab mein dekhein, sahi key bhejein |
-| 403 | `API_KEY_OFF` | Key band ki hui hai | API ke **API keys** tab mein chalu karein |
+| 403 | `API_NOT_ALLOWED` | Ye key is API ki nahi hai | **API keys** page par key mein ye API jodein, ya sahi key bhejein |
+| 403 | `API_KEY_OFF` | Key band ki hui hai | **API keys** page par chalu karein |
 | 404 | `API_NOT_FOUND` | Is naam ki API nahi hai | Naam dekhein |
 | 404 | `API_DISABLED` | API band ki hui hai | APIs page par **Live** chalu karein |
 | 500 | `SQL_ERROR` | SQL Server ne query mana kar di | `message` aur line number dekhkar SQL theek karein |
 | 503 | `STORE_UNREACHABLE` | Store ka database nahi mil raha | Store ka server, internet aur VPN dekhein |
-| 503 | `STORE_LOGIN_FAILED` | Database ka password ya naam galat | Yonolight mein theek karein, phir refresh karein |
+| 503 | `STORE_LOGIN_FAILED` | Database ka password ya naam galat | Yonolight mein theek karein, 1 minute ke andar yahan apne aap aa jayega |
 | 503 | `STORE_CONNECTION_LOST` | Beech mein connection toota | Dobara bhejein |
 | 503 | `SQL_DEADLOCK` | Do queries aapas mein atak gayin | Dobara bhejein |
 | 503 | `SERVER_BUSY` | Bahut zyada queries chal rahi hain | Thodi der baad bhejein, slow API dhoondhein |
@@ -212,8 +212,10 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 
 **Setup wali key:** wahi key jo pehli baar setup mein di thi. Isse admin mein sign in hota hai, aur jis API ki apni koi key nahi hai woh isi se chalti hai. Jis app ya insaan ke paas ye key hai woh admin bhi khol sakta hai. Isliye bahar ke logon ko API ki apni key dein, ye wali nahi.
 
-**API ki apni keys:** API banate ya badalte waqt **API keys** tab kholein, naam likhein (jaise Billing app) aur key banayein. Ek API ki kai keys ban sakti hain, har insaan ya app ki alag. Key sirf ek baar dikhti hai, usi waqt copy karein.
+**Apni keys:** **API keys** page par **New key** dabayein, naam likhein (jaise Billing app) aur jo APIs is key se chalni chahiye unhe tick karein: ek, kai, ya **Select all**. Ek API ki kai keys bhi ban sakti hain, har insaan ya app ki alag. Key sirf ek baar dikhti hai, usi waqt copy karein.
 
+- **Edit** se key ka naam aur uski APIs baad mein bhi badal sakte hain, key wahi rehti hai. Baad mein banayi hui nayi API khud nahi judti.
+- Sirf ek API ki key chahiye to us API ke **API keys** tab se bhi ban jati hai.
 - Jaise hi API ki pehli key banti hai, setup wali key us API par band ho jati hai. Sirf us API ki apni keys chalti hain.
 - Switch se koi ek key turant band ya chalu hoti hai, baaki chalti rehti hain.
 - **New key text** se usi key ka naya text banta hai, purana usi waqt band ho jata hai.
@@ -226,17 +228,22 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 **Alerts** page par:
 
 - **Automatic store checks:** stores chunein aur kitne minute mein check ho. Jo store hamesha band rehta hai use na chunein. Sirf chune hue stores check hote hain aur unhi ka alert aata hai. Store do baar fail hone par hi band maana jata hai. Login galat ho to ghante mein ek hi baar try hota hai, taaki SQL login lock na ho.
-- **Kab message aaye:** store band ho ya wapas chalu ho, ya koi API 10 minute mein 5 baar fail ho. Backup fail hone par message hamesha aata hai.
+- **Kab message aaye:** store band ho (band rahe to har 1 ghante mein yaad dilata hai) ya wapas chalu ho, ya koi API 10 minute mein 5 baar fail ho. Backup fail hone par message hamesha aata hai.
 - **Telegram, WhatsApp, Email:** jo chahiye use **Use** se chalu karein. Har ek mein **How to set it up** likha hai. **Save and send a test** se jaanch lein. WhatsApp ke liye Meta ka WhatsApp Business account aur approved template chahiye.
 
+**Raat mein message nahi:** message sirf din mein jate hain, shuru mein 9 AM se 9 PM. Time **Send a message when** mein badal sakte hain. Raat mein jo store band hua aur subah bhi band hai, uska message subah aata hai. Test message kabhi bhi ja sakta hai.
+
 Internet band ho to message ruka rehta hai aur 6 ghante tak dobara bheja jata hai.
+
+**Yonolight mein badlaav:** password, IP, database ya naya store badalne par RM Server 1 minute ke andar khud le leta hai (**System** page par **Check for changes** se 30 second se 10 minute tak badal sakte hain), refresh ya restart nahi karna padta. Chalti hui query poori hoti hai, agli naye details se chalti hai. Yonolight band ho to pichhli list se kaam chalta rehta hai.
 
 ## Har page kya karta hai
 
 | Page | Kaam |
 |---|---|
 | **Overview** | Live requests, kitni fail huin aur kyun, slow APIs, band stores. Graph 1 ghante se 7 din tak ka |
-| **APIs** | API banana, badalna, test karna, uski keys, purana version wapas lana |
+| **APIs** | API banana, badalna, test karna, purana version wapas lana |
+| **API keys** | Har app ya insaan ki key, aur wo kaun si APIs chala sakti hai |
 | **Requests** | Pichhle 14 din ki har request. Fail hui request laal dikhti hai. Filter aur search. Screen par 300 rows aati hain, CSV mein us din ki saari |
 | **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. Financial year aur group se chhaantein, **Check** se turant dekhein |
 | **Alerts** | Stores ki apne aap checking, Telegram, WhatsApp aur email |
@@ -256,7 +263,7 @@ Turant karna ho to tray icon par right click karke **Check for updates** dabayei
 
 - **Roz ka backup:** apne aap banta hai aur data folder ke `backups` mein rehta hai. Pichhle 7 din ke rehte hain, purane khud mit jate hain. PC kharab hone se bachne ke liye **System** page par **Choose folder** se Google Drive ka folder chunein (us PC par Google Drive for desktop laga hona chahiye).
 - **Haath se backup:** **System** page par **Download**. Backup mein saari APIs hoti hain. API keys ka sirf hash hota hai, isliye backup se koi key nahi nikal sakta, par load karne par purani API keys phir chalne lagti hain. Setup wali key aur passwords nahi hote.
-- **Backup se delete ki hui key** bhi wapas aa jati hai. Load karne ke baad API ka **API keys** tab dekh lein.
+- **Backup se delete ki hui key** bhi wapas aa jati hai. Load karne ke baad **API keys** page dekh lein.
 - **Naye PC par:** app install karein, setup bharein, phir **System** page par **Load a file**. Same naam ki API badal jati hai, baaki waisi hi rehti hain.
 - **Galti se API delete ya kharab ho gayi:** **System** page par **Changed and deleted APIs** mein **Bring back** dabayein. Har API ke pichhle 3 version rehte hain, kisne badla uske naam ke saath.
 
@@ -282,6 +289,7 @@ Port, keys aur limits **System** page ke **Settings** mein badalti hain. Save ka
 | `DB_REQUEST_TIMEOUT_MS` | 60000 | Query ki time limit (1000 = 1 second) |
 | `CACHE_MAX_MB` | 64 | Jawab yaad rakhne ki memory |
 | `LOG_RETENTION_DAYS` | 14 | Kitne din ka record rahe |
+| `YONOLIGHT_CHECK_SECONDS` | 60 | Yonolight mein badlaav kitne second mein dekhein (30 se 600) |
 
 ## Aam dikkatein
 
@@ -297,7 +305,7 @@ Port, keys aur limits **System** page ke **Settings** mein badalti hain. Save ka
 
 **Setup wali API key bhool gaye.** Server PC par `%APPDATA%\RM Server\.env` mein `RM_API_KEY` dekhein.
 
-**API ki key kho gayi.** API ke **API keys** tab mein **New key text** dabayein aur nayi key app mein daalein.
+**API ki key kho gayi.** **API keys** page par **New key text** dabayein aur nayi key app mein daalein.
 
 ## Naya version nikalna
 

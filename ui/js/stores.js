@@ -151,7 +151,7 @@ export default async function stores(view, { signal, go }) {
     const d = await api('/stores', { signal });
     const results = new Map(list.map((s) => [s.id, s.result]));
     list = d.data.map((s) => ({ ...s, result: results.get(s.id) }));
-    note.textContent = `${num(d.catalog.count)} connections, loaded from Yonolight ${ago(d.catalog.fetchedAt)}.`;
+    note.textContent = `${num(d.catalog.count)} connections, last matched with Yonolight ${ago(d.catalog.fetchedAt)}. Changes there arrive here by themselves.`;
     filter.update(list);
     if (!checking.size) draw();
   }

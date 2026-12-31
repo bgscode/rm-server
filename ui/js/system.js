@@ -40,19 +40,25 @@ function pickFolder(start) {
   });
 }
 
-/** Name in .env → label, unit, and how many of the unit in .env make one here */
+/** Name in .env → label, what it does, unit, and how many of the unit in .env make one here */
 const LIMITS = {
-  MAX_CONCURRENT_QUERIES: ['Queries running at once', ''],
-  MAX_QUERIES_PER_STORE: ['Queries at once on one store', ''],
-  DB_POOL_MAX: ['SQL connections per store', ''],
-  DB_REQUEST_TIMEOUT_MS: ['Query time limit', 'seconds', 1000],
-  DB_CONNECTION_TIMEOUT_MS: ['Connect time limit', 'seconds', 1000],
-  QUEUE_TIMEOUT_MS: ['Longest wait for a slot', 'seconds', 1000],
-  CACHE_MAX_MB: ['Memory for cached answers', 'MB'],
-  LOG_RETENTION_DAYS: ['Request history kept', 'days'],
+  MAX_CONCURRENT_QUERIES: ['Total queries', 'All stores together', ''],
+  MAX_QUERIES_PER_STORE: ['Queries per store', 'So one slow store cannot block the others', ''],
+  DB_POOL_MAX: ['Connections per store', 'Most open to one store database', ''],
+  DB_REQUEST_TIMEOUT_MS: ['Query time', 'A slower query is stopped', 'seconds', 1000],
+  DB_CONNECTION_TIMEOUT_MS: ['Store connect time', 'If a store does not answer', 'seconds', 1000],
+  QUEUE_TIMEOUT_MS: ['Time in the queue', 'If too many queries are running', 'seconds', 1000],
+  CACHE_MAX_MB: ['Cache memory', 'Makes repeat calls faster', 'MB'],
+  LOG_RETENTION_DAYS: ['Request history', 'Records on the Requests page', 'days'],
 };
+/** How often to look for changes in Yonolight: seconds → words */
+const CHECK_EVERY = { 30: '30 seconds', 60: '1 minute', 120: '2 minutes', 300: '5 minutes', 600: '10 minutes' };
+const LIMIT_GROUPS = [
+  ['Query limits', 'How many SQL queries run together. The rest wait in a queue.', ['MAX_CONCURRENT_QUERIES', 'MAX_QUERIES_PER_STORE', 'DB_POOL_MAX']],
+  ['Time limits', 'How long to wait before the app gets an error.', ['DB_REQUEST_TIMEOUT_MS', 'DB_CONNECTION_TIMEOUT_MS', 'QUEUE_TIMEOUT_MS']],
+  ['Storage limits', 'How much this computer keeps. The oldest is deleted first.', ['CACHE_MAX_MB', 'LOG_RETENTION_DAYS']],
+];
 const put = (path, body) => api(path, { method: 'PUT', body: JSON.stringify(body) });
-const field = (label, input, help) => h('label', { class: 'field' }, h('span', null, label), input, help && h('small', null, help));
 
 export default async function system(view, { signal, guard }) {
   const version = h('span', { class: 'quiet' });
@@ -132,26 +138,83 @@ export default async function system(view, { signal, guard }) {
       : emptyState('No changes yet', 'Every time an API is changed or deleted, the old version is kept here.'));
   }
   let ownPort;
-  function drawServer({ port, yonolightUrl, limits }) {
+  function drawServer(now) {
+    const { port, yonolightUrl, limits } = now;
     ownPort = port;
-    const text = (value, props) => h('input', { value: value ?? '', spellcheck: 'false', autocomplete: 'off', ...props });
-    const secret = () => text('', { type: 'password', autocomplete: 'new-password', placeholder: '••••••••••••' });
-    const f = { port: text(port, { type: 'number', min: 1, max: 65535, required: true }), yonolightUrl: text(yonolightUrl, { required: true }), mainKey: secret(), yonolightKey: secret() };
-    const boxes = Object.fromEntries(limits.map((l) => {
-      const per = LIMITS[l.name][2] || 1;
-      return [l.name, text(l.value === '' ? '' : Number(l.value) / per, { type: 'number', min: Math.ceil(l.min / per), max: l.max / per, step: per > 1 ? 'any' : 1, placeholder: num(l.usual / per) })];
-    }));
+    const text = (id, value, props) => h('input', { id: `set-${id}`, value: value ?? '', spellcheck: 'false', autocomplete: 'off', ...props });
+    const secret = (id) => text(id, '', { type: 'password', autocomplete: 'new-password' });
+    const f = {
+      port: text('port', port, { type: 'number', min: 1, max: 65535, required: true }),
+      yonolightUrl: text('yonolightUrl', yonolightUrl, { required: true, class: 'long' }),
+      mainKey: secret('mainKey'),
+      yonolightKey: secret('yonolightKey'),
+    };
+    const row = (label, el, control = el, under) => h('div', { class: 'set-row' }, h('div', { class: 'set-name' }, h('label', { for: el.id }, label), under), h('div', { class: 'set-control' }, control));
+
+    /** A key is never shown. Its box opens only when it is to be replaced. */
+    const keyRow = (label, el) => {
+      const box = h('div', { class: 'set-key', hidden: true }, el, h('button', { type: 'button', class: 'btn small quiet-btn', onclick: () => {
+        el.value = '';
+        box.hidden = true;
+        change.hidden = false;
+        change.focus();
+        update();
+      } }, 'Cancel'));
+      const change = h('button', { type: 'button', class: 'btn small', 'aria-label': `Change ${label}`, onclick: () => {
+        change.hidden = true;
+        box.hidden = false;
+        el.focus();
+      } }, 'Change key');
+      return row(label, el, [change, box]);
+    };
+
+    // The value in use is always in the box. One equal to the usual value is sent empty, so .env stays short.
+    const boxes = limits.filter((l) => LIMITS[l.name]).map((l) => {
+      const [label, about, unit, per = 1] = LIMITS[l.name];
+      const usual = String(l.usual / per);
+      const el = text(l.name, l.value === '' ? usual : Number(l.value) / per, { type: 'number', min: Math.ceil(l.min / per), max: l.max / per, step: per > 1 ? 'any' : 1, 'aria-describedby': `about-${l.name}` });
+      const help = h('small', { id: `about-${l.name}`, class: 'quiet' }, about);
+      el.addEventListener('change', () => {
+        if (el.value === '' && !el.validity.badInput) el.value = usual;
+        update();
+      });
+      const reset = h('button', { type: 'button', class: 'link', 'aria-label': `${label}: use the usual ${usual}`, onclick: () => {
+        el.value = usual;
+        el.focus();
+        update();
+      } }, `Use the usual ${usual}`);
+      const isUsual = () => el.value === '' || Number(el.value) === Number(usual);
+      return { name: l.name, help, reset, isUsual, read: () => (isUsual() ? '' : String(Math.round(Number(el.value) * per))), row: row(label, el, [el, h('span', { class: 'set-unit' }, unit)], [help, reset]) };
+    });
+
+    const every = limits.find((l) => l.name === 'YONOLIGHT_CHECK_SECONDS');
+    const everyNow = Number(every.value || every.usual);
+    const check = h('select', { id: 'set-check', 'aria-describedby': 'about-check' }, Object.entries({ [everyNow]: `${everyNow} seconds`, ...CHECK_EVERY })
+      .map(([s, words]) => h('option', { value: s, selected: Number(s) === everyNow }, `Every ${words}`)));
+
     const read = () => ({
       ...Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value.trim()])),
-      limits: Object.fromEntries(Object.entries(boxes).map(([k, el]) => [k, el.value === '' ? '' : String(Math.round(Number(el.value) * (LIMITS[k][2] || 1)))])),
+      limits: { ...Object.fromEntries(boxes.map((b) => [b.name, b.read()])), [every.name]: Number(check.value) === every.usual ? '' : check.value },
     });
-    const before = JSON.stringify(read());
-    guard(() => JSON.stringify(read()) !== before);
+    const flat = () => { const { limits: l, ...rest } = read(); return Object.values({ ...rest, ...l }); };
+    const before = flat();
+    const changes = () => flat().filter((v, i) => v !== before[i]).length;
+    guard(() => changes() > 0);
+
+    const count = h('strong', null);
     const save = h('button', { type: 'submit', class: 'btn primary', disabled: true }, 'Save and restart');
-    const group = (name, about, ...fields) => h('div', { class: 'set-group' }, h('div', null, h('h3', null, name), h('p', { class: 'quiet' }, about)), h('div', { class: 'set-fields' }, fields));
-    const withUnit = (el, unit) => (unit ? h('span', { class: 'with-unit' }, el, h('span', null, unit)) : el);
-    server.replaceChildren(h('div', { class: 'panel-head' }, h('h2', null, 'Settings')),
-      h('form', { oninput: () => { save.disabled = JSON.stringify(read()) === before; }, onsubmit: (e) => {
+    const discard = h('button', { type: 'button', class: 'btn', onclick: () => { drawServer(now); document.getElementById('set-port').focus({ preventScroll: true }); } }, 'Discard');
+    const bar = h('div', { class: 'set-save', hidden: true }, h('p', { role: 'status' }, count, h('span', { class: 'quiet' }, 'Saving restarts the server for a few seconds.')), h('div', { class: 'actions' }, discard, save));
+    function update() {
+      const n = changes();
+      count.textContent = n === 1 ? '1 unsaved change' : `${n} unsaved changes`;
+      bar.hidden = !n;
+      save.disabled = !n;
+      boxes.forEach((b) => { b.reset.hidden = b.isUsual(); b.help.hidden = !b.reset.hidden; });
+    }
+    const group = (name, about, ...rows) => h('section', { class: 'set-group' }, h('h3', null, name), h('p', { class: 'quiet' }, about), h('div', { class: 'set-rows' }, rows));
+    server.replaceChildren(h('h2', null, 'Settings'),
+      h('form', { oninput: update, onsubmit: (e) => {
         e.preventDefault();
         action(async () => {
           const next = read();
@@ -159,10 +222,12 @@ export default async function system(view, { signal, guard }) {
           const risk = [portNow !== port && `Every app must call port ${portNow} instead of ${port}.`, next.mainKey && 'Apps that use the present API key stop working until they get the new one, and you sign in with the new one.'].filter(Boolean).join(' ');
           if (!(await confirmBox('Save and restart the server?', risk || 'Running requests are finished first. New ones fail for a few seconds.', 'Save and restart', Boolean(risk)))) return;
           save.disabled = true;
+          discard.disabled = true;
           try {
             await put('/settings/server', next);
           } catch (err) {
             save.disabled = false;
+            discard.disabled = false;
             throw err;
           }
           guard(null);
@@ -170,13 +235,13 @@ export default async function system(view, { signal, guard }) {
           await comeBack(portNow);
         })();
       } },
-        group('This server', 'Where apps find it, and the key from the setup. That key opens these screens, and every API that has no keys of its own.',
-          field('Port', f.port), field('New API key', f.mainKey, 'Empty keeps the present key.')),
-        group('Yonolight', 'Where the list of stores comes from.',
-          field('Address', f.yonolightUrl), field('New Yonolight key', f.yonolightKey, 'Empty keeps the present key.')),
-        group('Limits', 'How much work the server takes on at once. An empty box uses the usual value, shown in grey.',
-          Object.entries(boxes).map(([k, el]) => field(LIMITS[k][0], withUnit(el, LIMITS[k][1])))),
-        h('div', { class: 'actions set-save' }, h('span', { class: 'quiet' }, 'Saving restarts the server. It is away for a few seconds.'), save)));
+        h('div', { class: 'set-groups' },
+          group('This server', 'Where apps reach it. The API key also opens these screens.', row('Port', f.port), keyRow('API key', f.mainKey)),
+          group('Yonolight', 'Where the list of stores comes from.', row('Address', f.yonolightUrl), keyRow('Yonolight key', f.yonolightKey),
+            row('Check for changes', check, check, h('small', { id: 'about-check', class: 'quiet' }, 'New passwords, IPs and stores')))),
+        h('div', { class: 'set-groups three' }, LIMIT_GROUPS.map(([name, about, names]) => group(name, about, boxes.filter((b) => names.includes(b.name)).map((b) => b.row)))),
+        bar));
+    update();
   }
 
   /** Wait for the restarted server, then open this page again, on the new port if it changed. */

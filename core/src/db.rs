@@ -580,6 +580,12 @@ impl Db {
         }
     }
 
+    /// Whether anyone uses this store, or it is known to be down: then new details are worth trying at once.
+    pub fn in_use(&self, id: &str) -> bool {
+        let store = lock(&self.stores).get(id).cloned();
+        store.is_some_and(|s| lock(&s.link).is_some() || lock(&s.health).state == "down")
+    }
+
     /// Connect now, ignoring any pause, and time a trivial query. Used by "Test".
     pub async fn test(self: &Arc<Self>, c: &Arc<Connection>) -> Result<Value, DbError> {
         let started = Instant::now();

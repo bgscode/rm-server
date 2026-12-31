@@ -1,5 +1,6 @@
 import { h, api, post, icon, num, ms, bytes, toast, action, confirmBox, promptBox, copy, download, toCsv, emptyState, drawer, dateTime, segmented } from './lib.js';
 import { pickStores } from './store-picker.js';
+import { showKeys } from './keys.js';
 import { yearOf, isLive } from './store-filter.js';
 
 let list = [];
@@ -348,24 +349,6 @@ function samples(name, params, method, many) {
   };
 }
 
-/** Keys are shown once: only their hashes are kept. */
-function showKeys(keys) {
-  return new Promise((resolve) => {
-    const one = keys.length === 1;
-    const dlg = h('dialog', { class: 'confirm wide' },
-      h('h2', null, one ? `Key for ${keys[0].name}` : 'Your new keys'),
-      h('p', null, `Copy ${one ? 'it' : 'them'} now. For safety ${one ? 'it is' : 'they are'} not shown again. If a key gets lost, use “New key text”.`),
-      h('ul', { class: 'copy-list' }, keys.map((k) => h('li', null, h('div', null, !one && h('strong', null, k.name), h('code', { class: 'secret' }, k.key)),
-        h('button', { type: 'button', class: 'btn primary', 'aria-label': `Copy the key for ${k.name}`, onclick: () => copy(k.key, 'Key copied') }, 'Copy')))),
-      h('div', { class: 'actions' }, h('button', { type: 'button', class: 'btn', onclick: () => dlg.close() }, 'Done')));
-    // Escape must not lose a key that was not copied yet.
-    dlg.addEventListener('cancel', (e) => e.preventDefault());
-    dlg.addEventListener('close', () => { dlg.remove(); resolve(); });
-    document.body.append(dlg);
-    dlg.showModal();
-  });
-}
-
 function drawEditor(root, item, { signal, go, guard }) {
   const isNew = !item.id;
   /** Connections it runs on together, or only ALL_STORES. Empty: one store, named by the caller. */
@@ -675,6 +658,7 @@ function drawEditor(root, item, { signal, go, guard }) {
       h('div', null, h('h3', null, 'Who can call this API'),
         h('p', { class: 'quiet' }, open ? 'Now: the API key from the setup. Create keys here to give each person or app their own; then only those work for this API.'
           : 'Only the keys below. The API key from the setup does not work for this API.')),
+      !isNew && h('p', { class: 'quiet' }, 'One key for many APIs? Make it on the ', h('a', { class: 'link', href: '#/keys' }, 'API keys'), ' page.'),
       h('div', { class: 'key-add' }, keyName, h('button', { type: 'button', class: 'btn', onclick: () => addKey() }, icon('plus'), isNew ? 'Add key' : 'Create key')),
       rows.length ? h('ul', { class: 'copy-list key-list' }, rows) : '');
     setKeyCount(rows.length);
@@ -686,10 +670,12 @@ function drawEditor(root, item, { signal, go, guard }) {
     const { data } = await api('/keys', { signal });
     const mine = data.filter((k) => k.apis.includes(item.id));
     const change = (k, body) => api(`/keys/${k.id}`, { method: 'PUT', body: JSON.stringify(body) });
-    drawKeys(mine.map((k) => keyRow(k.name, `Ends in ${k.tail}, made ${dateTime(k.createdAt)}${k.enabled ? '' : '. Switched off'}`, !k.enabled,
+    const shared = (k) => (k.apis.length > 1 ? ` It is also used for ${num(k.apis.length - 1)} other ${k.apis.length === 2 ? 'API' : 'APIs'}, which change too.` : '');
+    drawKeys(mine.map((k) => keyRow(k.name, `Ends in ${k.tail}, made ${dateTime(k.createdAt)}${k.apis.length > 1 ? `, for ${num(k.apis.length)} APIs` : ''}${k.enabled ? '' : '. Switched off'}`, !k.enabled,
       h('label', { class: 'switch' }, h('input', { type: 'checkbox', role: 'switch', checked: k.enabled, 'aria-label': `${k.name} works`, onchange: action(async (e) => {
         const enabled = e.target.checked;
         try {
+          if (shared(k) && !(await confirmBox(`Switch ${k.name} ${enabled ? 'on' : 'off'}?`, shared(k).trim(), enabled ? 'Switch on' : 'Switch off', !enabled))) return;
           await change(k, { enabled });
           toast(`${k.name} is ${enabled ? 'on' : 'off'}`);
         } finally {
@@ -697,19 +683,19 @@ function drawEditor(root, item, { signal, go, guard }) {
         }
       }) })),
       small('New key text', k.name, action(async () => {
-        if (!(await confirmBox(`New key text for ${k.name}?`, 'The present text stops working straight away.', 'Make new text'))) return;
+        if (!(await confirmBox(`New key text for ${k.name}?`, `The present text stops working straight away.${shared(k)}`, 'Make new text'))) return;
         const r = await post(`/keys/${k.id}/renew`);
         await showKeys([{ name: k.name, key: r.key }]);
         await loadKeys();
       })),
-      small('Delete', k.name, action(async () => {
+      small(k.apis.length > 1 ? 'Remove' : 'Delete', k.name, action(async () => {
         const last = mine.length === 1;
-        if (!(await confirmBox(`Delete the key ${k.name}?`, `Whoever uses it can no longer call this API.${last ? ' It is the last key, so the API key from the setup works for this API again.' : ''}`, 'Delete key'))) return;
+        if (!(await confirmBox(k.apis.length > 1 ? `Remove ${k.name} from this API?` : `Delete the key ${k.name}?`, `Whoever uses it can no longer call this API.${last ? ' It is the last key, so the API key from the setup works for this API again.' : ''}${k.apis.length > 1 ? ' It keeps working for its other APIs.' : ''}`, k.apis.length > 1 ? 'Remove' : 'Delete key'))) return;
         const others = k.apis.filter((id) => id !== item.id);
         // A key can also belong to other APIs; it stays there.
         if (others.length) await change(k, { apis: others });
         else await api(`/keys/${k.id}`, { method: 'DELETE' });
-        toast(`${k.name} deleted`);
+        toast(`${k.name} ${others.length ? 'removed' : 'deleted'}`);
         await loadKeys();
       }), 'danger-text'))), !mine.length);
   }

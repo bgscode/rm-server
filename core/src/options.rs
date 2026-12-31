@@ -81,13 +81,18 @@ pub struct Alerts {
     pub stores: bool,
     /// Tell about APIs that keep failing
     pub apis: bool,
+    /// No messages at night: what is still wrong is told in the morning
+    pub day_only: bool,
+    /// Hours of this computer's clock, 0 to 23
+    pub day_from: u32,
+    pub day_to: u32,
     pub telegram: Telegram,
     pub whatsapp: Whatsapp,
     pub email: Email,
 }
 impl Default for Alerts {
     fn default() -> Self {
-        Alerts { stores: true, apis: true, telegram: Default::default(), whatsapp: Default::default(), email: Default::default() }
+        Alerts { stores: true, apis: true, day_only: true, day_from: 9, day_to: 21, telegram: Default::default(), whatsapp: Default::default(), email: Default::default() }
     }
 }
 
@@ -100,6 +105,12 @@ impl Alerts {
             v[channel]["saved"] = json!(!self.secret(channel).is_empty());
         }
         v
+    }
+
+    /// Whether messages may go out in this hour. The same hour twice means the whole day.
+    pub fn awake(&self, hour: u32) -> bool {
+        let (from, to) = (self.day_from, self.day_to);
+        !self.day_only || from == to || if from < to { (from..to).contains(&hour) } else { hour >= from || hour < to }
     }
 
     fn secret(&self, channel: &str) -> &str {
@@ -132,6 +143,9 @@ impl Alerts {
         need(e.enabled, "Email", &[("the mail server", &e.host), ("the sender address", &e.user), ("the password", &e.password), ("the addresses to send to", &e.to)])?;
         if e.enabled && e.port == 0 {
             return Err(ApiError::invalid("Email: the port must be from 1 to 65535"));
+        }
+        if next.day_from > 23 || next.day_to > 23 {
+            return Err(ApiError::invalid("The hours for messages must be from 0 to 23"));
         }
         // Both end up inside a web address.
         if !t.token.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '_' | '-')) {
@@ -244,7 +258,7 @@ impl Options {
                 return Err(ApiError::invalid("A key needs an API"));
             }
             if d.keys.iter().any(|k| k.name.to_lowercase() == name.to_lowercase() && k.apis.iter().any(|a| apis.contains(a))) {
-                return Err(ApiError::conflict(format!("This API already has a key named {name}")));
+                return Err(ApiError::conflict(format!("One of these APIs already has a key named {name}")));
             }
             let (hash, tail, text) = new_secret();
             let key = AppKey { id: uuid::Uuid::new_v4().to_string(), name, hash, tail, enabled: true, apis, created_at: now_ms() };
@@ -271,7 +285,9 @@ impl Options {
     }
 
     pub fn edit_key(&self, id: &str, sent: &Value) -> Result<AppKey, ApiError> {
+        let others: Vec<AppKey> = self.get().keys.iter().filter(|k| k.id != id).cloned().collect();
         self.with_key(id, |k| {
+            let before = k.clone();
             if let Some(name) = sent["name"].as_str() {
                 k.name = key_name(name)?;
             }
@@ -280,6 +296,12 @@ impl Options {
             }
             if sent["apis"].is_array() {
                 k.apis = store_ids(&sent["apis"]);
+            }
+            // Only what is new can clash, so an older clash never blocks taking an API away.
+            let renamed = k.name.to_lowercase() != before.name.to_lowercase();
+            let clash = |a: &String| (renamed || !before.apis.contains(a)) && others.iter().any(|o| o.name.to_lowercase() == k.name.to_lowercase() && o.apis.contains(a));
+            if k.apis.iter().any(clash) {
+                return Err(ApiError::conflict(format!("One of these APIs already has a key named {}", k.name)));
             }
             Ok(k.clone())
         })
@@ -350,6 +372,18 @@ mod tests {
     }
 
     #[test]
+    fn a_key_can_get_more_apis_but_not_the_name_of_another_there() {
+        let o = Options::open(file());
+        let (key, text) = o.add_key("Billing", &json!(["a"])).unwrap();
+        o.add_key("Asha", &json!(["b"])).unwrap();
+        assert_eq!(o.edit_key(&key.id, &json!({ "apis": ["a", "b", "c"] })).unwrap().apis.len(), 3);
+        assert!(o.edit_key(&key.id, &json!({ "name": "asha" })).is_err());
+        assert!(o.edit_key(&key.id, &json!({ "name": "asha", "apis": ["a"] })).is_ok());
+        assert!(o.edit_key(&key.id, &json!({ "apis": ["a", "b"] })).is_err());
+        assert_eq!(o.find_key(&text).unwrap().apis, ["a"]);
+    }
+
+    #[test]
     fn a_damaged_file_comes_back_from_its_copy() {
         let file = file();
         let key = Options::open(file.clone()).add_key("App", &json!(["a"])).unwrap().0;
@@ -368,6 +402,18 @@ mod tests {
         assert!(o.has_own_keys("a"));
         o.remove_key(&key.id).unwrap();
         assert!(!o.has_own_keys("a"));
+    }
+
+    #[test]
+    fn messages_wait_for_the_day() {
+        let at = |day_only, day_from, day_to| Alerts { day_only, day_from, day_to, ..Default::default() };
+        let hours = |a: Alerts| (0..24).filter(|h| a.awake(*h)).collect::<Vec<_>>();
+        assert_eq!(hours(at(true, 9, 21)), (9..21).collect::<Vec<_>>());
+        assert_eq!(hours(at(true, 22, 2)), [0, 1, 22, 23]);
+        assert!(hours(at(false, 9, 21)).len() == 24 && hours(at(true, 8, 8)).len() == 24);
+        // Settings saved before this existed
+        assert!(!serde_json::from_str::<Alerts>("{}").unwrap().awake(2));
+        assert!(Alerts::default().merged(&json!({ "dayFrom": 24 })).is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@ use crate::log;
 use crate::params::{js_string, truthy};
 use crate::settings::Settings;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -12,6 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const DEFAULT_URL: &str = "https://link.yonolight.com/api/connections";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 const DISK_CHECK: Duration = Duration::from_secs(2);
+
+/// Yonolight's own test results. They change all the time and say nothing new about a connection.
+const RESTLESS: [&str; 4] = ["lastTestedAt", "latencyMs", "connectedVia", "updatedAt"];
 
 /// One database of one store.
 #[derive(Clone, Default, PartialEq)]
@@ -50,7 +53,13 @@ impl Connection {
             store_id: at(raw, "storeId"),
             store: [at(store, "code"), at(store, "name"), at(store, "id")],
             fiscal: [at(fy, "name"), at(raw, "fiscalYearId"), at(fy, "id")],
-            raw: raw.clone(),
+            raw: match raw.clone() {
+                Value::Object(mut all) => {
+                    all.retain(|k, _| !RESTLESS.contains(&k.as_str()));
+                    all.into()
+                }
+                other => other,
+            },
         }
     }
 
@@ -134,6 +143,8 @@ struct Cache {
     disk_mtime: Option<SystemTime>,
     disk_checked: Option<Instant>,
     remote_at: Option<Instant>,
+    /// Yonolight's mark for the list in memory, if it gives one
+    etag: Option<String>,
     unchanged_at: Option<Instant>,
 }
 
@@ -225,12 +236,14 @@ impl Catalog {
             log!("Loaded {} connections from disk cache", list.len());
             c.fetched_at = parsed.as_ref().and_then(|p| p["fetchedAt"].as_u64()).unwrap_or_else(now_ms);
             c.list = list;
+            c.etag = None;
         }
         c.disk_mtime = mtime;
         c.list.clone()
     }
 
-    async fn download(&self) -> Result<Value, String> {
+    /// The list and its mark, or None when it is still the one marked `etag`.
+    async fn download(&self, etag: Option<String>) -> Result<Option<(Value, Option<String>)>, String> {
         if self.key.is_empty() {
             return Err("YONOLIGHT_API_KEY is not set in .env".into());
         }
@@ -241,14 +254,22 @@ impl Catalog {
             }
             text
         };
-        let res = self.http.get(&self.url).header("Accept", "application/json").header("X-API-Key", &self.key).send().await.map_err(explain)?;
+        let mut ask = self.http.get(&self.url).header("Accept", "application/json").header("X-API-Key", &self.key);
+        if let Some(etag) = &etag {
+            ask = ask.header("If-None-Match", etag);
+        }
+        let res = ask.send().await.map_err(explain)?;
         let status = res.status();
+        if status.as_u16() == 304 && etag.is_some() {
+            return Ok(None);
+        }
+        let mark = res.headers().get("etag").and_then(|v| v.to_str().ok()).map(str::to_string);
         let text = res.text().await.map_err(explain)?;
         if !status.is_success() {
             let start: String = text.chars().take(200).collect();
             return Err(format!("Failed to fetch connections ({}): {start}", status.as_u16()));
         }
-        serde_json::from_str(&text).map_err(|e| format!("Yonolight sent something that is not JSON: {e}"))
+        serde_json::from_str(&text).map(|v| Some((v, mark))).map_err(|e| format!("Yonolight sent something that is not JSON: {e}"))
     }
 
     /// Fetch now. Callers that arrive together share one download.
@@ -261,15 +282,26 @@ impl Catalog {
                 return Ok(c.list.clone());
             }
         }
-        let json = self.download().await?;
+        let etag = self.lock().etag.clone();
+        let Some((json, etag)) = self.download(etag).await? else {
+            let mut c = self.lock();
+            c.fetched_at = now_ms();
+            c.remote_at = Some(Instant::now());
+            return Ok(c.list.clone());
+        };
         let list = parse_list(&json).unwrap_or_default();
         let mut c = self.lock();
         if list.is_empty() && !c.list.is_empty() {
             return Err("Yonolight returned an empty list".into());
         }
-        c.list = list.clone();
         c.fetched_at = now_ms();
         c.remote_at = Some(Instant::now());
+        c.etag = etag;
+        // Asked all the time: the same list again is not worth a write or a line in the log.
+        if c.list == list && self.file.exists() {
+            return Ok(c.list.clone());
+        }
+        c.list = list.clone();
         let data = json.get("data").unwrap_or(&json);
         if let Err(e) = self.write_disk(&json!({ "fetchedAt": c.fetched_at, "data": data })) {
             log!("Could not write connections cache: {e}");
@@ -301,6 +333,12 @@ impl Catalog {
                 Ok(kept)
             }
         }
+    }
+
+    /// Ask Yonolight now. On an error the list stays as it is.
+    pub async fn sync(&self) -> Result<List, String> {
+        self.current();
+        self.fetch().await
     }
 
     pub async fn all(&self) -> Result<List, DbError> {
@@ -378,9 +416,56 @@ fn pick(list: &List, store: &str, fiscal_year: Option<&str>) -> Option<Arc<Conne
     }
 }
 
+/// What is needed to connect, by connection id
+pub type Details = HashMap<String, String>;
+
+pub fn details(list: &List) -> Details {
+    list.iter().map(|c| (c.id.clone(), c.fingerprint())).collect()
+}
+
+/// Connections with another password, address or database than before; how many are new; how many are gone.
+pub fn news(before: &Details, list: &List) -> (Vec<Arc<Connection>>, usize, usize) {
+    let changed = list.iter().filter(|c| before.get(&c.id).is_some_and(|f| *f != c.fingerprint())).cloned().collect();
+    let now: HashSet<&str> = list.iter().map(|c| c.id.as_str()).collect();
+    let added = now.iter().filter(|id| !before.contains_key(**id)).count();
+    (changed, added, before.keys().filter(|id| !now.contains(id.as_str())).count())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_change_in_yonolight_arrives_by_itself() {
+        let sent = Arc::new(Mutex::new(json!({"data":[{"id":"a","password":"old","vpnIp":"10.0.0.1"},{"id":"b","password":"x"}]})));
+        let shared = sent.clone();
+        let app = axum::Router::new().fallback(move || {
+            let body = shared.lock().unwrap().to_string();
+            async move { body }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let dir = std::env::temp_dir().join(format!("rm-sync-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let catalog = Catalog::new(&Settings::load(None, &dir).with("YONOLIGHT_API_URL", &url).with("YONOLIGHT_API_KEY", "k"));
+        let known = details(&catalog.sync().await.unwrap());
+        let written = std::fs::metadata(&catalog.file).unwrap().modified().unwrap();
+        sent.lock().unwrap()["data"][0]["latencyMs"] = json!(12);
+        let (changed, added, gone) = news(&known, &catalog.sync().await.unwrap());
+        assert_eq!((changed.len(), added, gone), (0, 0, 0));
+        assert_eq!(std::fs::metadata(&catalog.file).unwrap().modified().unwrap(), written);
+
+        *sent.lock().unwrap() = json!({"data":[{"id":"a","password":"new","vpnIp":"10.0.0.2"},{"id":"c"}]});
+        let (changed, added, gone) = news(&known, &catalog.sync().await.unwrap());
+        assert_eq!((changed.len(), added, gone), (1, 1, 1));
+        let now = catalog.find("a", None).await.unwrap().unwrap();
+        assert_eq!((now.password.as_str(), now.vpn_ip.as_str()), ("new", "10.0.0.2"));
+
+        // A broken answer changes nothing.
+        *sent.lock().unwrap() = json!({"data":[]});
+        assert!(catalog.sync().await.is_err() && catalog.all().await.unwrap().len() == 2);
+    }
 
     #[test]
     fn stores_are_found_by_code_name_or_id_and_year() {

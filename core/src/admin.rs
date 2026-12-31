@@ -185,7 +185,7 @@ fn system(srv: &Server) -> Value {
 }
 
 /// Limits that can be changed on the System page: name in .env, smallest, largest, value when not set.
-const LIMITS: [(&str, u64, u64, u64); 8] = [
+const LIMITS: [(&str, u64, u64, u64); 9] = [
     ("MAX_CONCURRENT_QUERIES", 1, 1000, 80),
     ("MAX_QUERIES_PER_STORE", 1, 200, 20),
     ("DB_POOL_MAX", 1, 200, 20),
@@ -194,6 +194,7 @@ const LIMITS: [(&str, u64, u64, u64); 8] = [
     ("QUEUE_TIMEOUT_MS", 1000, 600_000, 60_000),
     ("CACHE_MAX_MB", 1, 4096, 64),
     ("LOG_RETENTION_DAYS", 1, 365, 14),
+    ("YONOLIGHT_CHECK_SECONDS", 30, 600, 60),
 ];
 
 fn settings(srv: &Arc<Server>) -> Value {

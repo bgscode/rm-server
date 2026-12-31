@@ -1,6 +1,6 @@
 //! The web server: request ids, API keys, routing, and errors as readable JSON.
 use crate::auth::Auth;
-use crate::connections::{now_ms, Catalog, Reason};
+use crate::connections::{now_ms, Catalog};
 use crate::db::Db;
 use crate::errors::ApiError;
 use crate::metrics::{Metrics, Record};
@@ -26,8 +26,6 @@ use std::time::{Duration, Instant};
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Time for running requests to finish when the server stops.
 const DRAIN: Duration = Duration::from_secs(5);
-/// How often to ask Yonolight for new stores, when an API runs on all of them
-const NEW_STORES_EVERY: Duration = Duration::from_secs(30 * 60);
 const MB: usize = 1024 * 1024;
 
 pub struct Server {
@@ -232,10 +230,10 @@ impl Server {
                         return Ok(Some(k));
                     }
                     Err(ApiError::new(403, "API_KEY_OFF", format!("The key \"{}\" is switched off", k.name))
-                        .hint("Switch it on in RM Server: open the API, then API keys."))
+                        .hint("Switch it on in RM Server, on the API keys page."))
                 }
                 None => Err(ApiError::new(401, "API_KEY_INVALID", "Invalid API key")
-                    .hint("This key is not known on this server. In RM Server, open the API and look under API keys.")),
+                    .hint("This key is not known on this server. See the API keys page of RM Server.")),
             },
         }
     }
@@ -272,7 +270,7 @@ impl Server {
         if !key.as_ref().map_or(!own_keys, |k| k.apis.contains(&api.id)) {
             let (who, hint) = match key {
                 None => ("The key from the setup".to_string(), "This API has its own keys. Send one of those."),
-                Some(k) => (format!("The key \"{}\"", k.name), "Send a key of this API. In RM Server, open the API and look under API keys."),
+                Some(k) => (format!("The key \"{}\"", k.name), "Send a key of this API, or add the API to this key on the API keys page of RM Server."),
             };
             let e = ApiError::new(403, "API_NOT_ALLOWED", format!("{who} may not call API \"{}\"", api.name)).hint(hint);
             return self.fail(ctx, e, Some(&api.name));
@@ -387,19 +385,8 @@ pub async fn start(settings: Settings, seed: &str) -> std::io::Result<Running> {
 
     let me = server.clone();
     std::thread::spawn(move || me.metrics.load_week());
-    let me = server.clone();
-    let new_stores = tokio::spawn(async move {
-        loop {
-            if me.registry.follows_all_stores() {
-                if let Err(e) = me.catalog.refresh(Reason::MissingStore).await {
-                    log!("could not look for new stores: {}", e.to_api("", "").message);
-                }
-            }
-            tokio::time::sleep(NEW_STORES_EVERY).await;
-        }
-    });
 
-    let chores = vec![chores, new_stores, tokio::spawn(watch::checks(server.clone())), tokio::spawn(watch::alerts_and_backup(server.clone()))];
+    let chores = vec![chores, tokio::spawn(watch::yonolight(server.clone())), tokio::spawn(watch::checks(server.clone())), tokio::spawn(watch::alerts_and_backup(server.clone()))];
 
     let mut names = server.registry.live_names();
     names.sort();

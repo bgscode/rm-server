@@ -40,7 +40,7 @@ export default async function overview(view, { signal, go }) {
   function storeIssue([store, dbs]) {
     const first = dbs[0];
     return issue(`store:${store}`, 'Offline', `Store ${store}${dbs.length > 1 ? `, ${dbs.length} databases` : ''}`,
-      first.auth ? 'Login refused. Fix the username or password in Yonolight, then refresh the store list.' : 'No connection. Check that the store server is on and its internet or VPN is working.',
+      first.auth ? 'Login refused. Fix the username or password in Yonolight. RM Server picks it up by itself.' : 'No connection. Check that the store server is on and its internet or VPN is working.',
       `Offline for ${duration((Date.now() - Math.min(...dbs.map((d) => d.since))) / 1000)}`, 'Check again', async () => {
         const all = await Promise.all(dbs.map((d) => post(`/stores/${encodeURIComponent(d.id)}/test`)));
         const bad = all.find((r) => !r.ok);

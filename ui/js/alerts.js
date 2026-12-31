@@ -47,16 +47,18 @@ export default async function alerts(view, { signal, guard }) {
   let sent = d.sent;
   const a = d.alerts;
   const input = (value, props) => h('input', { value: value ?? '', spellcheck: 'false', autocomplete: 'off', ...props });
+  const hours = (now, label) => h('select', { 'aria-label': label }, Array.from({ length: 24 }, (_, i) => h('option', { value: i, selected: i === now }, `${i % 12 || 12} ${i < 12 ? 'AM' : 'PM'}`)));
   const secret = (saved, hint) => input('', { type: 'password', autocomplete: 'new-password', placeholder: saved ? 'Saved. Leave empty to keep it' : hint });
   const f = {
     stores: h('input', { type: 'checkbox', checked: a.stores }), apis: h('input', { type: 'checkbox', checked: a.apis }),
+    dayOnly: h('input', { type: 'checkbox', checked: a.dayOnly }), dayFrom: hours(a.dayFrom, 'Messages from'), dayTo: hours(a.dayTo, 'Messages until'),
     telegram: { token: secret(a.telegram.saved, '123456:ABC…'), chat: input(a.telegram.chat, { placeholder: '123456789' }) },
     whatsapp: { token: secret(a.whatsapp.saved, 'EAAG…'), phoneId: input(a.whatsapp.phoneId, { inputmode: 'numeric' }), to: input(a.whatsapp.to, { placeholder: '919876543210, 919812345678' }), template: input(a.whatsapp.template, { placeholder: 'rm_server_alert' }), language: input(a.whatsapp.language || 'en', { placeholder: 'en' }) },
     email: { host: input(a.email.host || 'smtp.gmail.com'), port: input(a.email.port || 587, { type: 'number', min: 1, max: 65535 }), user: input(a.email.user, { type: 'email', placeholder: 'you@gmail.com' }), password: secret(a.email.saved, 'App password'), to: input(a.email.to, { placeholder: 'owner@example.com, manager@example.com' }) },
   };
   const on = Object.fromEntries(['telegram', 'whatsapp', 'email'].map((k) => [k, h('input', { type: 'checkbox', role: 'switch', checked: a[k].enabled })]));
   const read = () => ({
-    stores: f.stores.checked, apis: f.apis.checked,
+    stores: f.stores.checked, apis: f.apis.checked, dayOnly: f.dayOnly.checked, dayFrom: Number(f.dayFrom.value), dayTo: Number(f.dayTo.value),
     ...Object.fromEntries(Object.keys(on).map((k) => [k, { enabled: on[k].checked, ...Object.fromEntries(Object.entries(f[k]).map(([n, el]) => [n, el.type === 'number' ? Number(el.value) || 0 : el.value.trim()])) }])),
   });
   let saved = JSON.stringify(read());
@@ -108,8 +110,10 @@ export default async function alerts(view, { signal, guard }) {
   const form = h('form', { class: 'stack', novalidate: true, onsubmit: (e) => { e.preventDefault(); action(async () => { await save(); toast('Saved'); })(); } },
     h('section', { class: 'panel' }, h('div', { class: 'panel-head' }, h('h2', null, 'Send a message when')),
       h('div', { class: 'ticks' },
-        h('label', null, f.stores, h('span', null, 'a checked store goes offline or comes back')),
+        h('label', null, f.stores, h('span', null, 'a checked store goes offline, stays offline (every hour), or comes back')),
         h('label', null, f.apis, h('span', null, 'an API fails 5 times within 10 minutes'))),
+      h('div', { class: 'day-only' }, h('label', null, f.dayOnly, h('span', null, 'Only in the day, from')), f.dayFrom, h('span', null, 'to'), f.dayTo,
+        h('small', { class: 'quiet' }, 'At night nothing is sent. What is still wrong in the morning is told then.')),
       h('p', { class: 'quiet' }, 'You are always told when the daily backup fails. If the internet is down, the message waits and goes out when it is back.')),
     channel('telegram', 'Telegram', steps('In Telegram, open @BotFather and send /newbot. It gives you a bot token.', 'Paste the token here.', 'Open your new bot and send it any message. For a group, add the bot to the group first.', 'Press “Find chat” and pick your chat.'),
       h('div', { class: 'field-row' }, field('Bot token', f.telegram.token), field('Chat ID', f.telegram.chat)),
