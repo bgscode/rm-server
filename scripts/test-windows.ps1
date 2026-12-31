@@ -34,7 +34,7 @@ for ($try = 1; ; $try++) {
     # This is the already published installer, not the one being tested. Say what happened, then try again.
     $crash = Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000 } -MaxEvents 1 -ErrorAction SilentlyContinue
     Write-Host "::warning::Try ${try}: $_. $(($crash.Message -split "`r?`n") -join ' ')"
-    if ($try -eq 3) { throw "The 2.1.0 installer failed $try times" }
+    if ($try -eq 10) { throw "The 2.1.0 installer failed $try times" }
     Start-Sleep 5
   }
 }
