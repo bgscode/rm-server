@@ -142,6 +142,10 @@ input[type="checkbox"] { width: 17px; height: 17px; margin: 0; accent-color: var
 .filters { display: flex; flex-wrap: wrap; gap: 10px; }
 .filters select { width: auto; max-width: 220px; }
 .filters input { flex: 1 1 150px; width: auto; max-width: 320px; }
+.page-head .filters { display: contents; }
+.page-head .filters input { flex: 1 1 170px; max-width: 260px; }
+.page-head .filters select { max-width: 150px; }
+.page-head > .actions:has(.filters) { flex: 1; justify-content: flex-end; }
 
 /* Panels */
 .panel { padding: 18px 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
@@ -483,6 +487,8 @@ dialog::backdrop { background: rgb(8 24 18 / 0.45); }
   .nav, .side-foot { display: flex; margin: 0; }
   .view { padding: 0 14px 32px; }
   .page-top { position: static; margin-inline: -14px; padding: 16px 14px 12px; }
+  .page-head > .actions:has(.filters) { flex-basis: 100%; justify-content: flex-start; }
+  .page-head .filters input { flex-basis: 100%; max-width: none; }
   .figures { grid-template-columns: 1fr 1fr; gap: 16px 0; }
   .figure:nth-child(odd) { border-left: 0; padding-left: 0; }
   .field-row, .field-row.three { grid-template-columns: minmax(0, 1fr); }

@@ -63,13 +63,13 @@ export default async function stores(view, { signal, go }) {
 
   view.append(pageTop(
     pageHead('Stores', progress,
+      h('div', { class: 'filters' }, filter.controls),
       h('button', { class: 'btn', onclick: action(async () => {
         const r = await post('/stores/refresh');
         toast(`${num(r.count)} connections loaded${r.changed ? ', some details changed' : ', nothing changed'}`);
         await load();
       }) }, 'Refresh from Yonolight'),
-      checkAll),
-    h('div', { class: 'filters' }, filter.controls)),
+      checkAll)),
     board, sections, note);
 
   const matching = () => filter.matching(list);
