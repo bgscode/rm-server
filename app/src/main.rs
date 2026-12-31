@@ -40,15 +40,12 @@ impl App {
         Settings::load(Some(&self.data.join(".env")), &self.data)
     }
 
-    /// (queries running or waiting, seconds since the last request)
-    async fn activity(&self) -> (usize, Option<u64>) {
-        match &*self.server.lock().await {
-            Some(r) => {
-                let (active, waiting) = r.server.db.load();
-                (active + waiting, r.server.metrics.idle_sec())
-            }
-            None => (0, None),
-        }
+    /// Queries running or waiting
+    async fn running(&self) -> usize {
+        self.server.lock().await.as_ref().map_or(0, |r| {
+            let (active, waiting) = r.server.db.load();
+            active + waiting
+        })
     }
 }
 
@@ -97,10 +94,14 @@ pub async fn start(app: &AppHandle) {
 }
 
 pub async fn stop(app: &AppHandle) {
+    stop_within(app, Duration::from_secs(5)).await
+}
+
+pub async fn stop_within(app: &AppHandle, drain: Duration) {
     let state = app.state::<App>();
     state.wanted.store(false, SeqCst);
     if let Some(running) = state.server.lock().await.take() {
-        running.stop().await;
+        running.stop_within(drain).await;
     }
     set_status(app, "stopped");
 }
@@ -365,7 +366,7 @@ fn on_menu(app: &AppHandle, id: &str) {
                 if app.state::<App>().updates.label().0.starts_with("Install") {
                     updates::install(&app).await;
                 } else {
-                    updates::check(&app).await;
+                    updates::check(&app, true).await;
                 }
             }
             "login" => {

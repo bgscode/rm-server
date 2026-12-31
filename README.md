@@ -180,7 +180,7 @@ Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **
 
 ## Update
 
-Version 3.0.0 ke baad Windows aur Mac dono par haath se update nahi karna padta. App khud har 10 minute mein naya version dekhti hai, download karti hai aur install kar leti hai. Install tab hota hai jab koi query na chal rahi ho aur 1 minute se koi request na aayi ho. Server hamesha busy rahe to 1 ghante baad pehle khaali pal mein. App ki window mein bina save kiya SQL ho to app ruk jati hai. Server kuch second band rehta hai aur window khuli thi to wapas khul jati hai.
+Version 3.0.0 ke baad Windows aur Mac dono par haath se update nahi karna padta. App khud har 2 minute mein naya version dekhti hai, download karti hai aur usi waqt install kar leti hai, din ho ya raat, window khuli ho ya band. Chalti hui query poori hone di jaati hai, phir server kuch second band rehta hai aur naya version chalu ho jata hai. Window khuli thi to wapas khul jati hai. Sirf bina save kiya SQL ho to app ruk jati hai, taaki woh kho na jaye.
 
 Turant karna ho to tray icon par right click karke **Check for updates** dabayein. Download poora hone par wahin **Install version … now** aa jata hai.
 

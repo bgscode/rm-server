@@ -351,11 +351,16 @@ pub async fn start(settings: Settings, seed: &str) -> std::io::Result<Running> {
 }
 
 impl Running {
-    /// Finish running requests, then stop.
+    /// Finish running requests for a few seconds, then stop.
     pub async fn stop(self) {
+        self.stop_within(DRAIN).await
+    }
+
+    /// Take no new requests, give the running ones this long, then stop.
+    pub async fn stop_within(self, drain: Duration) {
         let _ = self.stop.send(());
         let abort = self.serving.abort_handle();
-        if tokio::time::timeout(DRAIN, self.serving).await.is_err() {
+        if tokio::time::timeout(drain, self.serving).await.is_err() {
             abort.abort();
         }
         self.chores.abort();
