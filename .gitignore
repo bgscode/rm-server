@@ -8,3 +8,4 @@ data/*
 target/
 app/gen/
 out/
+test-key/
