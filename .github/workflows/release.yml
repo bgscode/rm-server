@@ -1,10 +1,11 @@
 name: Release
 
 # Runs when a version tag is pushed (scripts/release.sh), or by hand from the Actions tab.
-# By hand it only builds and tests; nothing is published.
+# By hand, or from the rust branch, it only builds and tests; nothing is published.
 on:
   push:
     tags: ['v*']
+    branches: [rust]
   workflow_dispatch:
 
 permissions:
@@ -24,6 +25,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update
+      - id: key
+        run: ./scripts/signing-key.sh
       - run: cargo test --workspace --release
       - run: npx --yes @tauri-apps/cli@$TAURI_CLI build --bundles nsis
       - run: ./scripts/collect.sh out
@@ -33,7 +36,7 @@ jobs:
         shell: pwsh
         run: ./scripts/test-windows.ps1 old.exe out
       - uses: actions/upload-artifact@v4
-        with: { name: windows, path: out/RM-Server-*, if-no-files-found: error }
+        with: { name: 'windows${{ steps.key.outputs.kind }}', path: out/RM-Server-*, if-no-files-found: error }
 
   mac:
     runs-on: macos-latest
@@ -43,6 +46,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - id: key
+        run: ./scripts/signing-key.sh
       - run: cargo test --workspace
       - run: npx --yes @tauri-apps/cli@$TAURI_CLI build --target universal-apple-darwin
       - run: ./scripts/collect.sh out
@@ -51,7 +56,7 @@ jobs:
           ./scripts/build-old.sh --bundles app
           ./scripts/test-mac-update.sh "target/release/bundle/macos/RM Server.app" out
       - uses: actions/upload-artifact@v4
-        with: { name: mac, path: out/RM-Server-*, if-no-files-found: error }
+        with: { name: 'mac${{ steps.key.outputs.kind }}', path: out/RM-Server-*, if-no-files-found: error }
 
   publish:
     needs: [windows, mac]
