@@ -241,3 +241,16 @@ Ye version number badhakar GitHub par bhejta hai. Baaki kaam GitHub khud karta h
 Kaam **Actions** tab mein dikhta hai. Publish hone ke baad sab computer khud update ho jate hain.
 
 Version kharab nikle to purana code naye, bade version number se dobara release karein.
+
+## Developer ke liye
+
+Node.js 22 chahiye. `.env.example` ko `.env` naam se copy karke keys bharein.
+
+| Command | Kaam |
+|---|---|
+| `npm install` | Pehli baar |
+| `npm run dev` | Sirf server |
+| `npm run tray` | Poori tray app |
+| `npm test` | Tests |
+| `npm run dist:win` | Windows installer, sirf apne computer par |
+| `npm run dist:mac` | Mac installer, sirf apne computer par |
