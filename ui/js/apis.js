@@ -1,4 +1,5 @@
 import { h, api, post, icon, num, ms, bytes, toast, action, confirmBox, promptBox, copy, download, toCsv, emptyState, drawer, dateTime, segmented } from './lib.js';
+import { newKey } from './keys.js';
 import { pickStores } from './store-picker.js';
 import { yearOf, isLive } from './store-filter.js';
 
@@ -513,7 +514,8 @@ function drawEditor(root, item, { signal, go, guard }) {
     const r = isNew ? await post('/apis', body) : await api(`/apis/${item.id}`, { method: 'PUT', body: JSON.stringify(body) });
     saved = JSON.stringify(read());
     guard(null);
-    toast(isNew ? `${r.data.name} is live` : 'Saved');
+    if (isNew) openTab = 'call'; // nothing can call it until a key has access
+    toast(isNew ? `${r.data.name} is live. Now choose its keys` : 'Saved');
     go(`apis/${r.data.id}`, true);
   }
 
@@ -630,9 +632,34 @@ function drawEditor(root, item, { signal, go, guard }) {
   panes.settings.append(
     h('section', null, h('h3', null, 'About'), h('div', { class: 'field-row' }, field('Description', f.description), field('Folder', f.group, 'Left empty, the folder comes from the name: matka/test goes in matka. Write / to keep it outside every folder.'))),
     h('section', null, h('h3', null, 'Speed'), h('div', { class: 'field-row' }, cacheField, field('Time limit (seconds)', f.timeout, 'A query still running after this is stopped.'))));
-  panes.call.append(h('section', null, codeBox));
+  const access = h('section', null);
+  async function drawAccess() {
+    const d = await api('/keys', { signal });
+    const none = !d.main.includes(item.id) && !d.data.some((k) => k.apis.includes(item.id));
+    const tick = (label, note, on, save) => h('label', { class: 'pick key-pick' }, h('input', { type: 'checkbox', checked: on, onchange: action(async (e) => {
+      const add = e.target.checked;
+      try {
+        // From the server again: it may have changed on another screen.
+        const now = await api('/keys');
+        await save(now, (ids) => (add ? [...ids, item.id] : ids.filter((id) => id !== item.id)));
+        toast(add ? `${label} can call it` : `${label} can no longer call it`);
+      } finally {
+        await drawAccess();
+      }
+    }) }), h('strong', null, label), h('span', { class: 'quiet' }, note));
+    const put = (path, apis) => api(path, { method: 'PUT', body: JSON.stringify({ apis }) });
+    access.replaceChildren(h('div', { class: 'panel-head' }, h('h3', null, 'Keys that can call it'),
+      h('button', { type: 'button', class: 'btn small', onclick: action(async () => { if (await newKey(list, [item.id])) await drawAccess(); }) }, icon('plus'), 'New key')),
+      none ? h('p', { class: 'form-error' }, 'No key can call this API yet. Choose one, or make a new key.') : '',
+      h('div', { class: 'key-box' },
+        d.data.map((k) => tick(k.name, k.enabled ? `…${k.tail}` : 'Switched off', k.apis.includes(item.id), (now, change) => put(`/keys/${k.id}`, change(now.data.find((x) => x.id === k.id)?.apis || [])))),
+        tick('Main key', 'The key your older apps use', d.main.includes(item.id), (now, change) => put('/keys/main', change(now.main)))));
+  }
+  if (isNew) access.append(h('h3', null, 'Keys that can call it'), h('p', { class: 'quiet' }, 'Create the API first, then choose its keys here. The main key does not open new APIs.'));
+  else drawAccess().catch((err) => signal.aborted || access.replaceChildren(h('p', { class: 'form-error' }, err.message)));
+  panes.call.append(access, h('section', null, codeBox));
 
-  const form = h('form', { onsubmit: (e) => { e.preventDefault(); action(save)(); }, oninput: (e) => testBox.contains(e.target) || changed(), onchange: (e) => testBox.contains(e.target) || changed() },
+  const form = h('form', { onsubmit: (e) => { e.preventDefault(); action(save)(); }, oninput: (e) => testBox.contains(e.target) || access.contains(e.target) || changed(), onchange: (e) => testBox.contains(e.target) || access.contains(e.target) || changed() },
     h('header', { class: 'editor-head' }, h('div', null, title, dirty),
       h('div', { class: 'actions' },
         h('label', { class: 'switch' }, f.enabled, h('span', null, 'Live')),

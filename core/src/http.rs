@@ -4,20 +4,23 @@ use crate::connections::{now_ms, Catalog};
 use crate::db::Db;
 use crate::errors::ApiError;
 use crate::metrics::{Metrics, Record};
+use crate::options::{AppKey, Options};
 use crate::params::Input;
 use crate::registry::{Registry, DEFAULT_METHODS, METHODS};
 use crate::runner::{self, Cache, Flights};
 use crate::settings::{Limits, Settings};
-use crate::{admin, log};
+use crate::{admin, backup, log, watch};
 use axum::body::Body;
 use axum::extract::{ConnectInfo, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, Request, StatusCode};
 use axum::response::Response;
 use futures_util::FutureExt;
 use serde_json::{json, Map, Value};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::panic::AssertUnwindSafe;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -36,6 +39,14 @@ pub struct Server {
     pub cache: Mutex<Cache>,
     pub flights: Mutex<Flights>,
     pub started: Instant,
+    pub options: Options,
+    pub backup: Mutex<backup::State>,
+    /// Channel → how the last alert went
+    pub sent: Mutex<HashMap<String, Value>>,
+    /// When the chosen stores were last checked
+    pub checked_at: AtomicU64,
+    /// Rung when new settings need a restart
+    pub restart: Arc<tokio::sync::Notify>,
 }
 
 /// One HTTP request.
@@ -49,6 +60,8 @@ pub struct Ctx {
     pub path: String,
     pub query: String,
     pub headers: HeaderMap,
+    /// Name of the app key, once it is known
+    pub key: OnceLock<String>,
 }
 
 impl Ctx {
@@ -80,6 +93,7 @@ impl Ctx {
             method: self.method.to_string(),
             path: self.path.chars().take(200).collect(),
             ip: self.ip.clone(),
+            key: self.key.get().cloned(),
             status,
             ..Default::default()
         }
@@ -154,15 +168,21 @@ impl Server {
         let limits = settings.limits();
         let dir = settings.data_dir.clone();
         let catalog = Arc::new(Catalog::new(&settings));
+        let options = Options::open(dir.join("options.json"));
         Arc::new(Server {
             registry: Registry::open(dir.join("apis.json"), seed),
             metrics: Metrics::open(dir.join("logs"), limits.log_memory, limits.log_retention_days),
             db: Db::new(limits.clone(), catalog.clone(), dir.clone()),
             catalog,
-            auth: Auth::new(settings.get("RM_API_KEY")),
+            auth: Auth::new(settings.get("RM_API_KEY"), options.get().admin_password.clone()),
             cache: Mutex::new(Cache::new(limits.cache_max_bytes)),
             flights: Mutex::default(),
             started: Instant::now(),
+            options,
+            backup: Mutex::default(),
+            sent: Mutex::default(),
+            checked_at: AtomicU64::new(0),
+            restart: Default::default(),
             limits,
             settings,
         })
@@ -193,7 +213,8 @@ impl Server {
         })
     }
 
-    fn check_key(&self, ctx: &Ctx) -> Result<(), ApiError> {
+    /// The app key that was sent, or None for the main key.
+    fn check_key(&self, ctx: &Ctx) -> Result<Option<AppKey>, ApiError> {
         if !self.auth.configured() {
             return Err(ApiError::new(503, "AUTH_NOT_CONFIGURED", "API key auth is not configured")
                 .hint("Set RM_API_KEY in the .env file and restart RM Server."));
@@ -201,9 +222,19 @@ impl Server {
         match ctx.api_key() {
             "" => Err(ApiError::new(401, "API_KEY_MISSING", "Missing X-API-Key header")
                 .hint("Send the API key in the X-API-Key header.")),
-            key if self.auth.key_matches(key) => Ok(()),
-            _ => Err(ApiError::new(401, "API_KEY_INVALID", "Invalid API key")
-                .hint("The key does not match RM_API_KEY on this server.")),
+            key if self.auth.key_matches(key) => Ok(None),
+            key => match self.options.find_key(key) {
+                Some(k) => {
+                    let _ = ctx.key.set(k.name.clone());
+                    if k.enabled {
+                        return Ok(Some(k));
+                    }
+                    Err(ApiError::new(403, "API_KEY_OFF", format!("The key \"{}\" is switched off", k.name))
+                        .hint("Switch it on in RM Server → Keys, or use another key."))
+                }
+                None => Err(ApiError::new(401, "API_KEY_INVALID", "Invalid API key")
+                    .hint("This key is not known on this server. Keys are on the Keys page of RM Server.")),
+            },
         }
     }
 
@@ -214,12 +245,11 @@ impl Server {
     }
 
     async fn api_request(self: &Arc<Self>, ctx: &Ctx, body: Body) -> Response {
-        if let Err(e) = self.check_key(ctx) {
-            if e.status == 401 && !self.auth.should_note(&ctx.ip) {
-                return ctx.error_response(&e, None, None);
-            }
-            return self.fail(ctx, e, None);
-        }
+        let key = match self.check_key(ctx) {
+            Ok(key) => key,
+            Err(e) if e.status < 500 && !self.auth.should_note(&ctx.ip) => return ctx.error_response(&e, None, None),
+            Err(e) => return self.fail(ctx, e, None),
+        };
         let body = match read_json(ctx, body, MB).await {
             Ok(b) => b,
             Err(e) => return self.fail(ctx, e, None),
@@ -236,6 +266,12 @@ impl Server {
                 .hint("Check the API name. All live names are on the APIs page of RM Server.");
             return self.fail(ctx, e, None);
         };
+        if !key.as_ref().map_or(api.main_key, |k| k.apis.contains(&api.id)) {
+            let who = key.map_or("The main key".into(), |k| format!("The key \"{}\"", k.name));
+            let e = ApiError::new(403, "API_NOT_ALLOWED", format!("{who} may not call API \"{}\"", api.name))
+                .hint("Give a key access to this API in RM Server → Keys, and send that key.");
+            return self.fail(ctx, e, Some(&api.name));
+        }
         if !api.enabled {
             let e = ApiError::new(404, "API_DISABLED", format!("API \"{}\" is switched off", api.name))
                 .hint("Switch it on in RM Server → APIs.");
@@ -292,6 +328,7 @@ async fn entry(State(srv): State<Arc<Server>>, ConnectInfo(peer): ConnectInfo<So
         path: parts.uri.path().into(),
         query: parts.uri.query().unwrap_or("").into(),
         headers: parts.headers,
+        key: OnceLock::new(),
     };
     // A bug in one request must never take the others down.
     let mut res = AssertUnwindSafe(srv.route(&ctx, body)).catch_unwind().await.unwrap_or_else(|_| {
@@ -312,7 +349,7 @@ pub struct Running {
     pub port: u16,
     stop: tokio::sync::oneshot::Sender<()>,
     serving: tokio::task::JoinHandle<()>,
-    chores: tokio::task::JoinHandle<()>,
+    chores: Vec<tokio::task::JoinHandle<()>>,
 }
 
 pub async fn start(settings: Settings, seed: &str) -> std::io::Result<Running> {
@@ -343,6 +380,8 @@ pub async fn start(settings: Settings, seed: &str) -> std::io::Result<Running> {
         }
     });
 
+    let chores = vec![chores, tokio::spawn(watch::checks(server.clone())), tokio::spawn(watch::alerts_and_backup(server.clone()))];
+
     let mut names = server.registry.live_names();
     names.sort();
     log!("RM Server {VERSION} running on http://localhost:{port} (pid {})", std::process::id());
@@ -363,10 +402,22 @@ impl Running {
         if tokio::time::timeout(drain, self.serving).await.is_err() {
             abort.abort();
         }
-        self.chores.abort();
+        self.chores.iter().for_each(|c| c.abort());
         self.server.metrics.flush();
         self.server.db.close_all();
         log!("Server stopped");
+    }
+
+    /// Back to signing in with the main key. Only offered on the server computer itself.
+    pub fn reset_password(&self) -> Result<(), String> {
+        let forget = |d: &mut crate::options::Data| {
+            d.admin_password = None;
+            Ok(())
+        };
+        self.server.options.change(forget).map_err(|e| e.message)?;
+        self.server.auth.set_password(None);
+        log!("admin password reset from the tray menu");
+        Ok(())
     }
 
     /// False if the server ended by itself.

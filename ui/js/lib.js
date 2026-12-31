@@ -19,6 +19,8 @@ const ICONS = {
   requests: 'M4 6h16M4 12h16M4 18h10',
   stores: 'M3 10l2-6h14l2 6M4 10v10h16V10M9 20v-6h6v6',
   system: 'M12 9a3 3 0 100 6 3 3 0 000-6zM12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3',
+  keys: 'M15 4a5 5 0 11-4.6 7L3 18.4V21h4v-3h3v-3l2-2M16 9h.01',
+  alerts: 'M6 17V11a6 6 0 1112 0v6l2 2H4zM10 22h4',
   theme: 'M21 13A9 9 0 1111 3a7 7 0 0010 10z',
   logout: 'M10 4H4v16h6M15 8l4 4-4 4M19 12H9',
   plus: 'M12 5v14M5 12h14',

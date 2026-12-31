@@ -4,10 +4,13 @@ use crate::connections::{now_ms, Reason};
 use crate::errors::ApiError;
 use crate::http::{json_response, read_json, text_response, Ctx, Server, VERSION};
 use crate::metrics::{is_day, local_day, Filter};
+use crate::options::{Backup, Checks};
 use crate::params::{js_string, truthy, Input, TOKENS, TYPES};
-use crate::registry::{check_many, store_ids, Api, METHODS};
+use crate::registry::{check_many, main_key, store_ids, write_private, Api, METHODS};
 use crate::runner;
+use crate::settings::change_env;
 use crate::sql_text::{is_read_only, used_params};
+use crate::{auth, backup, messages, watch};
 use axum::body::Body;
 use axum::http::{header, HeaderValue, Method};
 use axum::response::Response;
@@ -91,7 +94,7 @@ fn unauthorized() -> Response {
 
 fn login(srv: &Server, ctx: &Ctx, body: &Value) -> Response {
     let sent = body["apiKey"].as_str().map(str::trim).filter(|k| !k.is_empty()).unwrap_or(ctx.api_key());
-    if !srv.auth.key_matches(sent) {
+    if !srv.auth.admin_matches(sent) {
         let Lock { blocked: wait, attempts_left } = srv.auth.failed(&ctx.ip);
         if let Some(sec) = wait {
             return blocked(sec);
@@ -181,6 +184,80 @@ fn system(srv: &Server) -> Value {
     })
 }
 
+/// Limits that can be changed on the System page: name in .env, smallest, largest, value when not set.
+const LIMITS: [(&str, u64, u64, u64); 8] = [
+    ("MAX_CONCURRENT_QUERIES", 1, 1000, 80),
+    ("MAX_QUERIES_PER_STORE", 1, 200, 20),
+    ("DB_POOL_MAX", 1, 200, 20),
+    ("DB_REQUEST_TIMEOUT_MS", 1000, 600_000, 60_000),
+    ("DB_CONNECTION_TIMEOUT_MS", 1000, 120_000, 30_000),
+    ("QUEUE_TIMEOUT_MS", 1000, 600_000, 60_000),
+    ("CACHE_MAX_MB", 1, 4096, 64),
+    ("LOG_RETENTION_DAYS", 1, 365, 14),
+];
+
+fn settings(srv: &Arc<Server>) -> Value {
+    let s = &srv.settings;
+    let o = srv.options.get();
+    let limits: Vec<Value> = LIMITS.iter().map(|(name, min, max, usual)| json!({ "name": name, "min": min, "max": max, "usual": usual, "value": s.get(name) })).collect();
+    let checked = srv.checked_at.load(std::sync::atomic::Ordering::Relaxed);
+    json!({
+        "server": { "port": s.port(), "yonolightUrl": srv.catalog.url(), "yonolightKeySaved": !s.get("YONOLIGHT_API_KEY").is_empty(), "limits": limits },
+        "checks": o.checks, "checkedAt": (checked > 0).then_some(checked),
+        "alerts": o.alerts.public(), "sent": watch::sent(srv),
+        "backup": backup::info(srv), "cloudFolders": backup::cloud_folders(),
+    })
+}
+
+/// Write the server form to .env. Keys left empty stay; limits left empty go back to normal.
+fn save_env(srv: &Server, body: &Value) -> Result<(), ApiError> {
+    let file = srv.settings.env_file.as_ref().ok_or_else(|| ApiError::invalid("This server was started without a settings file"))?;
+    let sent = |k: &str| body.get(k).and_then(js_string).map(|v| v.trim().to_string());
+    let mut changes: Vec<(&str, Option<String>)> = vec![];
+
+    if let Some(port) = sent("port") {
+        let port: u16 = port.parse().ok().filter(|p| *p > 0).ok_or_else(|| ApiError::invalid("The port must be from 1 to 65535"))?;
+        if port != srv.settings.port() {
+            // Otherwise the server would not come back, and this page with it.
+            // On a Mac a program that listens on localhost only does not stop us from binding, but it would get our calls.
+            let local = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+            let taken = std::net::TcpStream::connect_timeout(&local, std::time::Duration::from_millis(500)).is_ok();
+            if taken || std::net::TcpListener::bind(("0.0.0.0", port)).is_err() {
+                return Err(ApiError::invalid(format!("Port {port} cannot be used: another program has it, or it is not allowed. Choose another one")));
+            }
+        }
+        changes.push(("PORT", Some(port.to_string())));
+    }
+    for (field, name, label) in [("mainKey", "RM_API_KEY", "The main key"), ("yonolightKey", "YONOLIGHT_API_KEY", "The Yonolight key"), ("yonolightUrl", "YONOLIGHT_API_URL", "The Yonolight address")] {
+        let Some(value) = sent(field).filter(|v| !v.is_empty()) else { continue };
+        if value.contains(['\r', '\n', '"', '\'', '`', '\\', '#']) {
+            return Err(ApiError::invalid(format!("{label} has a character that is not allowed")));
+        }
+        if field == "mainKey" && value.len() < 8 {
+            return Err(ApiError::invalid("The main key needs at least 8 letters or numbers"));
+        }
+        if field == "mainKey" && srv.auth.has_password() && srv.auth.admin_matches(&value) {
+            return Err(ApiError::invalid("The main key cannot be the admin password: your apps would know it"));
+        }
+        if field == "yonolightUrl" && !value.starts_with("https://") && !value.starts_with("http://") {
+            return Err(ApiError::invalid("The Yonolight address must start with https://"));
+        }
+        changes.push((name, Some(value)));
+    }
+    for (name, min, max, _) in LIMITS {
+        let Some(value) = body["limits"].get(name).and_then(js_string).map(|v| v.trim().to_string()) else { continue };
+        if !value.is_empty() && !value.parse::<u64>().is_ok_and(|n| (min..=max).contains(&n)) {
+            return Err(ApiError::invalid(format!("{name} must be a whole number from {min} to {max}")));
+        }
+        changes.push((name, (!value.is_empty()).then_some(value)));
+    }
+    let text = match std::fs::read_to_string(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(ApiError::new(500, "INTERNAL_ERROR", "Could not read the settings file").detail(e.to_string())),
+        read => read.unwrap_or_default(),
+    };
+    write_private(file, &change_env(&text, &changes)).map_err(|e| ApiError::new(500, "INTERNAL_ERROR", "Could not save the settings file").detail(e.to_string()))
+}
+
 async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, ApiError> {
     let path = ctx.path.strip_prefix("/admin").unwrap_or("").trim_matches('/');
     let parts: Vec<&str> = path.split('/').collect();
@@ -198,7 +275,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         }
         ("GET", "lock") => {
             let l = srv.auth.lock_state(&ctx.ip);
-            return ok(json!({ "blocked": l.blocked.is_some(), "retryAfterSec": l.blocked.unwrap_or(0), "attemptsLeft": l.attempts_left }));
+            return ok(json!({ "blocked": l.blocked.is_some(), "retryAfterSec": l.blocked.unwrap_or(0), "attemptsLeft": l.attempts_left, "passwordSet": srv.auth.has_password() }));
         }
         _ => {}
     }
@@ -220,7 +297,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         if key.is_empty() {
             return Ok(unauthorized());
         }
-        if !srv.auth.key_matches(key) {
+        if !srv.auth.admin_matches(key) {
             return Ok(srv.auth.failed(&ctx.ip).blocked.map_or_else(unauthorized, blocked));
         }
         srv.auth.succeeded(&ctx.ip);
@@ -276,7 +353,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             Ok(text_response(200, "application/json; charset=utf-8", answer))
         }
         ("GET", ["export"]) => {
-            let mut res = json_response(200, &json!({ "app": "rm-server", "version": VERSION, "exportedAt": iso(now_ms()), "apis": reg.list() }));
+            let mut res = json_response(200, &backup::content(srv));
             let name = format!("attachment; filename=\"rm-server-apis-{}.json\"", local_day(now_ms()));
             if let Ok(v) = HeaderValue::from_str(&name) {
                 res.headers_mut().insert(header::CONTENT_DISPOSITION, v);
@@ -286,7 +363,8 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         ("POST", ["import"]) => {
             let list = body.as_array().or_else(|| body["apis"].as_array());
             let (added, updated) = reg.import(list.map_or(&[], |l| l))?;
-            ok(json!({ "message": "Imported", "added": added, "updated": updated }))
+            let keys = srv.options.import_keys(&body["keys"])?;
+            ok(json!({ "message": "Imported", "added": added, "updated": updated, "keys": keys }))
         }
         ("GET", ["history"]) => {
             let api = q("api");
@@ -295,6 +373,109 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
         }
         ("POST", ["history", id, "restore"]) => ok(json!({ "message": "Restored", "data": with_endpoints(reg.restore(id)?) })),
 
+        /* Keys */
+        ("GET", ["keys"]) => ok(json!({
+            "data": srv.options.get().keys.iter().map(|k| k.public()).collect::<Vec<_>>(),
+            "main": reg.list().iter().filter(|a| main_key(a)).map(|a| a["id"].clone()).collect::<Vec<_>>(),
+            "passwordSet": srv.auth.has_password(),
+        })),
+        ("POST", ["keys"]) => {
+            let (key, secret) = srv.options.add_key(&text("name"), &body["apis"])?;
+            Ok(json_response(201, &json!({ "data": key.public(), "key": secret })))
+        }
+        ("PUT", ["keys", "main"]) => {
+            reg.set_main_key(&store_ids(&body["apis"]))?;
+            ok(json!({ "message": "Saved" }))
+        }
+        ("PUT", ["keys", id]) => ok(json!({ "data": srv.options.edit_key(id, &body)?.public() })),
+        ("POST", ["keys", id, "renew"]) => {
+            let (key, secret) = srv.options.renew_key(id)?;
+            ok(json!({ "data": key.public(), "key": secret }))
+        }
+        ("DELETE", ["keys", id]) => {
+            srv.options.remove_key(id)?;
+            ok(json!({ "message": "Key deleted" }))
+        }
+        ("POST", ["password"]) => {
+            if !srv.auth.admin_matches(text("current").trim()) {
+                return Ok(srv.auth.failed(&ctx.ip).blocked.map_or_else(|| json_response(400, &json!({ "message": "The present password is wrong" })), blocked));
+            }
+            let new = text("password").trim().to_string();
+            if new.chars().count() < 8 {
+                return Err(ApiError::invalid("Use at least 8 letters or numbers"));
+            }
+            if srv.auth.key_matches(&new) {
+                return Err(ApiError::invalid("The main API key cannot be the password: your apps know it"));
+            }
+            let hash = auth::hash_password(&new);
+            srv.options.change(|d| {
+                d.admin_password = Some(hash.clone());
+                Ok(())
+            })?;
+            srv.auth.set_password(Some(hash));
+            let (cookie, _) = srv.auth.start_session(ctx.secure());
+            Ok(with_cookie(json_response(200, &json!({ "message": "Password saved" })), &cookie))
+        }
+
+        /* Settings */
+        ("GET", ["settings"]) => {
+            let me = srv.clone();
+            ok(blocking(move || settings(&me)).await?)
+        }
+        ("PUT", ["settings", "server"]) => {
+            save_env(srv, &body)?;
+            let bell = srv.restart.clone();
+            // After the answer has gone out
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                bell.notify_one();
+            });
+            ok(json!({ "message": "Saved" }))
+        }
+        ("PUT", ["settings", "checks"]) => {
+            let minutes = body["minutes"].as_u64().filter(|m| (1..=1440).contains(m)).ok_or_else(|| ApiError::invalid("Minutes must be from 1 to 1440"))?;
+            srv.options.change(|d| {
+                d.checks = Checks { enabled: body["enabled"] == true, minutes, stores: store_ids(&body["stores"]) };
+                Ok(())
+            })?;
+            ok(json!({ "message": "Saved" }))
+        }
+        ("PUT", ["settings", "alerts"]) => {
+            srv.options.change(|d| {
+                d.alerts = d.alerts.merged(&body)?;
+                Ok(())
+            })?;
+            ok(json!({ "message": "Saved" }))
+        }
+        ("POST", ["settings", "alerts", "test"]) => {
+            let result = watch::send_test(srv, &text("channel")).await;
+            result.map_err(|e| ApiError::new(502, "NOT_SENT", e))?;
+            ok(json!({ "message": "Sent" }))
+        }
+        ("POST", ["settings", "alerts", "telegram-chats"]) => {
+            // Checked the same way as when it is saved
+            let alerts = srv.options.get().alerts.merged(&json!({ "telegram": { "token": text("token") } }))?;
+            let chats = messages::telegram_chats(&srv.settings, &alerts.telegram.token).await;
+            ok(json!({ "data": chats.map_err(|e| ApiError::new(502, "NOT_SENT", e))? }))
+        }
+        ("PUT", ["settings", "backup"]) => {
+            let folder = text("folder").trim().to_string();
+            if !folder.is_empty() {
+                let dir = folder.clone();
+                blocking(move || backup::check_folder(&dir)).await?.map_err(ApiError::invalid)?;
+            }
+            srv.options.change(|d| {
+                d.backup = Backup { enabled: body["enabled"] == true, folder };
+                Ok(())
+            })?;
+            ok(json!({ "message": "Saved" }))
+        }
+        ("POST", ["settings", "backup", "run"]) => {
+            let me = srv.clone();
+            blocking(move || backup::run(&me)).await?.map_err(|e| ApiError::new(500, "BACKUP_FAILED", format!("The backup failed. {e}")))?;
+            ok(json!({ "message": "Backup saved" }))
+        }
+
         ("GET", ["overview"]) => {
             let hours = q("hours").parse().ok().filter(|h| [1, 6, 24].contains(h)).unwrap_or(1);
             let mut out = srv.metrics.overview(hours);
@@ -302,6 +483,7 @@ async fn respond(srv: &Arc<Server>, ctx: &Ctx, body: Body) -> Result<Response, A
             out.insert("storesDown".into(), json!(down_list(srv).await));
             out.insert("queries".into(), srv.db.query_stats());
             out.insert("pools".into(), srv.db.pool_stats());
+            out.insert("passwordSet".into(), json!(srv.auth.has_password()));
             ok(Value::Object(out))
         }
         ("GET", ["alerts"]) => ok(json!({ "data": alerts(srv).await })),

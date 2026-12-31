@@ -24,6 +24,8 @@ use tauri_plugin_opener::OpenerExt;
 const SEED: &str = include_str!("../../data/apis.seed.json");
 /// One slow answer is not a crash: restarting would cut off every running request.
 const FAILS_BEFORE_RESTART: u32 = 3;
+/// Time for running queries when settings change
+const RESTART_DRAIN: Duration = Duration::from_secs(30);
 
 pub struct App {
     data: PathBuf,
@@ -81,8 +83,10 @@ pub async fn start(app: &AppHandle) {
     for _ in 0..8 {
         match http::start(state.settings(), SEED).await {
             Ok(running) => {
+                let bell = running.server.restart.clone();
                 *server = Some(running);
                 set_status(app, "running");
+                restart_when_asked(app.clone(), bell);
                 return;
             }
             // After an update the old one may still be letting go of the port.
@@ -91,6 +95,16 @@ pub async fn start(app: &AppHandle) {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     set_status(app, "error, trying again");
+}
+
+/// New settings were saved in the admin screens.
+fn restart_when_asked(app: AppHandle, bell: std::sync::Arc<tokio::sync::Notify>) {
+    spawn(async move {
+        bell.notified().await;
+        log!("restarting with new settings");
+        stop_within(&app, RESTART_DRAIN).await;
+        start(&app).await;
+    });
 }
 
 pub async fn stop(app: &AppHandle) {
@@ -182,14 +196,16 @@ async fn open_window(app: AppHandle, page: &str) {
     let home = local_url(&app);
     let page = if page.is_empty() { "overview" } else { page };
     let Ok(url) = Url::parse(&format!("{home}/admin/#/{page}")) else { return };
-    let (opener, opener2, origin) = (app.clone(), app.clone(), url.origin());
+    let (opener, opener2) = (app.clone(), app.clone());
     let built = WebviewWindowBuilder::new(&app, "main", WebviewUrl::External(url))
         .title("RM Server")
         .inner_size(1320.0, 860.0)
         .min_inner_size(860.0, 600.0)
         .center()
         .on_navigation(move |to| {
-            if to.origin() == origin || !matches!(to.scheme(), "http" | "https") {
+            // Read afresh: the port can be changed while the window is open.
+            let own = Url::parse(&local_url(&opener)).is_ok_and(|u| u.origin() == to.origin());
+            if own || !matches!(to.scheme(), "http" | "https") {
                 return true;
             }
             let _ = opener.opener().open_url(to.as_str(), None::<&str>);
@@ -235,7 +251,7 @@ async fn close_window(win: WebviewWindow) {
         return;
     }
     let buttons = MessageDialogButtons::OkCancelCustom("Close without saving".into(), "Keep editing".into());
-    let dialog = win.dialog().message("Your changes to this API are not saved.").title("RM Server").buttons(buttons).parent(&win);
+    let dialog = win.dialog().message("Your changes are not saved.").title("RM Server").buttons(buttons).parent(&win);
     let win2 = win.clone();
     dialog.show(move |close| {
         if close {
@@ -332,6 +348,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &line()?,
             &CheckMenuItem::with_id(app, "login", login, true, autostart::is_on(app), None::<&str>)?,
             &item("logs", "Open logs folder", true)?,
+            &item("password", "Reset admin password", true)?,
             &line()?,
             &item("quit", "Quit", true)?,
         ],
@@ -379,9 +396,32 @@ fn on_menu(app: &AppHandle, id: &str) {
                 let dir = app.state::<App>().data.join("logs");
                 let _ = app.opener().open_path(dir.to_string_lossy(), None::<&str>);
             }
+            "password" => reset_password(&app),
             "quit" => quit(&app).await,
             _ => {}
         }
+    });
+}
+
+/// For a forgotten password. Whoever can use this menu can read the settings file too.
+fn reset_password(app: &AppHandle) {
+    let buttons = MessageDialogButtons::OkCancelCustom("Reset password".into(), "Cancel".into());
+    let ask = "Reset the admin password? Until you set a new one on the Keys page, you sign in with the main API key.";
+    let app2 = app.clone();
+    app.dialog().message(ask).title("RM Server").buttons(buttons).show(move |yes| {
+        if !yes {
+            return;
+        }
+        spawn(async move {
+            let done = match app2.state::<App>().server.lock().await.as_ref() {
+                Some(r) => r.reset_password(),
+                None => Err("Start the server first.".into()),
+            };
+            match done {
+                Ok(()) => notify(&app2, "Admin password reset", "Sign in with the main API key."),
+                Err(e) => notify(&app2, "Password not reset", &e),
+            }
+        });
     });
 }
 

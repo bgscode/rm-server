@@ -14,6 +14,8 @@ const NOTE_EVERY_MS: u64 = 10_000;
 
 pub struct Auth {
     key: String,
+    /// Hash of the admin password. While there is none, the main API key signs in.
+    password: Mutex<Option<String>>,
     lockouts: Mutex<HashMap<String, (u32, u64)>>,
     noted: Mutex<HashMap<String, u64>>,
 }
@@ -30,9 +32,42 @@ fn same(a: &str, b: &str) -> bool {
     hash(a).iter().zip(hash(b)).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+#[cfg(not(test))]
+const ROUNDS: u32 = 100_000;
+#[cfg(test)]
+const ROUNDS: u32 = 10;
+
+/// PBKDF2 with HMAC-SHA256: slow on purpose, so a stolen hash is hard to guess from.
+fn stretch(password: &str, salt: &str, rounds: u32) -> String {
+    let mac = Hmac::<Sha256>::new_from_slice(password.as_bytes()).expect("any key length works");
+    let step = |data: &[u8]| {
+        let mut m = mac.clone();
+        m.update(data);
+        m.finalize().into_bytes()
+    };
+    let mut last = step(&[salt.as_bytes(), &[0, 0, 0, 1]].concat());
+    let mut out = last;
+    for _ in 1..rounds {
+        last = step(&last);
+        out.iter_mut().zip(last).for_each(|(o, l)| *o ^= l);
+    }
+    hex::encode(out)
+}
+
+pub fn hash_password(password: &str) -> String {
+    let salt = uuid::Uuid::new_v4().simple().to_string();
+    format!("pbkdf2${ROUNDS}${salt}${}", stretch(password, &salt, ROUNDS))
+}
+
+fn password_matches(given: &str, hash: &str) -> bool {
+    let parts: Vec<&str> = hash.split('$').collect();
+    let ["pbkdf2", rounds, salt, wanted] = parts[..] else { return false };
+    rounds.parse().is_ok_and(|n| same(&stretch(given, salt, n), wanted))
+}
+
 impl Auth {
-    pub fn new(key: &str) -> Auth {
-        Auth { key: key.trim().into(), lockouts: Mutex::default(), noted: Mutex::default() }
+    pub fn new(key: &str, password: Option<String>) -> Auth {
+        Auth { key: key.trim().into(), password: Mutex::new(password), lockouts: Mutex::default(), noted: Mutex::default() }
     }
 
     pub fn configured(&self) -> bool {
@@ -43,8 +78,31 @@ impl Auth {
         self.configured() && same(given, &self.key)
     }
 
+    fn password(&self) -> Option<String> {
+        self.password.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn has_password(&self) -> bool {
+        self.password().is_some()
+    }
+
+    /// Everyone who was signed in has to sign in again.
+    pub fn set_password(&self, hash: Option<String>) {
+        *self.password.lock().unwrap_or_else(|e| e.into_inner()) = hash;
+    }
+
+    /// Whether this opens the admin screens.
+    pub fn admin_matches(&self, given: &str) -> bool {
+        match self.password() {
+            // Slow on purpose, so other requests must not wait behind it.
+            Some(hash) => tokio::task::block_in_place(|| password_matches(given, &hash)),
+            None => self.key_matches(given),
+        }
+    }
+
     fn sign(&self, payload: &str) -> String {
-        let secret = Sha256::digest(self.key.as_bytes());
+        // With a password set, knowing the main key is not enough to make a session.
+        let secret = Sha256::digest(format!("{}{}", self.key, self.password().unwrap_or_default()).as_bytes());
         let mut mac = Hmac::<Sha256>::new_from_slice(&secret).expect("any key length works");
         mac.update(payload.as_bytes());
         hex::encode(mac.finalize().into_bytes())
@@ -124,14 +182,23 @@ mod tests {
 
     #[test]
     fn sessions_cannot_be_forged_and_guessing_is_blocked() {
-        let auth = Auth::new(" secret ");
-        assert!(auth.key_matches("secret") && !auth.key_matches("Secret") && !Auth::new("").key_matches(""));
+        let auth = Auth::new(" secret ", None);
+        assert!(auth.key_matches("secret") && !auth.key_matches("Secret") && !Auth::new("", None).key_matches(""));
         let (set, exp) = auth.start_session(false);
         let token = set.split(';').next().unwrap().to_string();
         assert_eq!(auth.session(&format!("a=b; {token}")), Some(exp));
         assert_eq!(auth.session(&token.replacen(&exp.to_string(), &(exp + 1).to_string(), 1)), None);
-        assert_eq!(Auth::new("other").session(&token), None);
+        assert_eq!(Auth::new("other", None).session(&token), None);
         assert_eq!(auth.session("rm_admin=x"), None);
+
+        // RFC 7914 test vector, first block
+        assert!(stretch("passwd", "salt", 1).starts_with("55ac046e56e3089fec1691c22544b605"));
+        assert!(auth.admin_matches("secret"));
+        auth.set_password(Some(hash_password("open sesame")));
+        assert!(auth.admin_matches("open sesame") && !auth.admin_matches("secret") && auth.key_matches("secret"));
+        assert_eq!(auth.session(&token), None);
+        auth.set_password(Some("locked".into()));
+        assert!(!auth.admin_matches("locked") && !auth.admin_matches("secret"));
 
         for left in (1..5).rev() {
             assert_eq!(auth.failed("1").attempts_left, left);

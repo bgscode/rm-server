@@ -342,6 +342,37 @@ dialog::backdrop { background: rgb(8 24 18 / 0.45); }
 .store-status.down i { display: none; }
 .store-details { display: grid; gap: 16px; width: 100%; }
 
+/* Keys, alerts and settings */
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.panel > .stack { margin-top: 14px; }
+.panel-head.flat { margin-bottom: 0; }
+.field-row.even { grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); }
+.actions.spaced { margin-top: 12px; gap: 10px 14px; }
+.actions.spaced select { width: auto; }
+.key-list li { flex-wrap: wrap; }
+.key-list li > div:first-child { flex: 1 1 320px; gap: 3px; }
+.key-list li > .actions { display: flex; }
+.form-error + .key-box { margin-top: 10px; }
+.key-list li.off > div:first-child { opacity: 0.55; }
+.confirm.wide { width: min(540px, calc(100vw - 32px)); }
+.secret { display: block; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--sunken); font-size: 13px; overflow-wrap: anywhere; user-select: all; }
+.secret + .actions { margin-top: 20px; }
+.how summary { width: max-content; max-width: 100%; color: var(--link); font-weight: 600; cursor: pointer; }
+.how ol { display: grid; gap: 6px; margin: 10px 0 0; padding-left: 20px; }
+.how p { margin: 8px 0 12px; }
+.ticks { display: grid; gap: 10px; margin-bottom: 14px; }
+.ticks label { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+hr { width: 100%; margin: 0; border: 0; border-top: 1px solid var(--line); }
+.stack + .actions { margin-top: 14px; }
+.picker > form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.picker > form > header { display: flex; align-items: center; justify-content: space-between; padding: 16px 20px 12px; }
+.picker > form > :is(.filters, .picker-field) { padding: 0 20px 12px; }
+.picker > form > footer { justify-content: flex-end; padding: 14px 20px; border-top: 1px solid var(--line); }
+.pick.api-pick { grid-template-columns: 17px minmax(0, 1.2fr) minmax(0, 1fr) auto; }
+.pick.key-pick { grid-template-columns: 17px minmax(0, max-content) minmax(0, 1fr); padding-inline: 14px; }
+.key-box { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.key-box .pick:last-child { border-bottom: 0; }
+
 /* Store picker */
 .picker { width: min(780px, calc(100vw - 24px)); height: min(720px, calc(100vh - 48px)); max-height: none; padding: 0; border-radius: 12px; }
 .picker[open] { display: flex; flex-direction: column; }

@@ -12,10 +12,13 @@ export default async function overview(view, { signal, go }) {
   const roll = h('section', { class: 'panel' });
   const charts = h('div', { class: 'split even' });
   const table = h('section', { class: 'panel' });
+  const password = h('div', { class: 'callout rejected', hidden: true }, h('strong', null, 'Set an admin password'),
+    h('p', null, 'The main API key still opens these screens, so every app that has it could delete APIs.'),
+    h('div', null, h('button', { type: 'button', class: 'btn small', onclick: () => go('keys') }, 'Set password')));
   const problem = h('p', { class: 'form-error', role: 'alert', hidden: true });
   view.append(
     pageTop(pageHead('Overview', segmented([[1, 'Last hour'], [6, '6 hours'], [24, '24 hours']], hours, (v) => { hours = v; load().catch(fail); }, 'Time range'))),
-    problem, board, attention, roll, charts, table);
+    problem, password, board, attention, roll, charts, table);
   const fail = (err) => { problem.textContent = err.message; problem.hidden = false; };
 
   /** Redraw a part only when what it shows has changed, so focus and open tips survive. */
@@ -54,6 +57,7 @@ export default async function overview(view, { signal, go }) {
     const d = await api(`/overview?hours=${hours}`, { signal }).catch((err) => { if (!signal.aborted) fail(err); throw err; });
     if (asked !== hours) return;
     problem.hidden = true;
+    password.hidden = d.passwordSet;
     const t = d.totals;
     const minute = Math.floor(Date.now() / 60000);
 

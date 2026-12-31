@@ -23,7 +23,7 @@ export function openRequest(r) {
       fact('Rows', r.rows != null ? num(r.rows) : null), fact('Size', r.bytes != null ? bytes(r.bytes) : null),
       fact('Answered from', r.cache ? 'Cache' : null), fact('Connected through', r.host && `${r.hostKind === 'vpn' ? 'VPN' : 'Static IP'} ${r.host}`),
       fact('Reconnected', r.retried ? 'Yes, the link dropped and was retried' : null),
-      fact('Caller', r.ip), fact('Path', `${r.method} ${r.path}`), fact('Request ID', r.id)),
+      fact('App key', r.key), fact('Caller', r.ip), fact('Path', `${r.method} ${r.path}`), fact('Request ID', r.id)),
     steps.length > 0 && [h('h3', null, 'Where the time went'), h('ul', { class: 'steps' }, steps.map(([label, v]) =>
       h('li', null, h('span', null, label), h('i', { style: `--w:${Math.min(100, (v / Math.max(1, r.ms)) * 100)}%` }), h('b', null, ms(v)))))],
     r.params && Object.keys(r.params).length > 0 && [h('h3', null, 'Values sent'),
@@ -52,7 +52,7 @@ export default async function requests(view, { signal, query, go }) {
 
   view.append(pageTop(
     pageHead('Requests', daySelect, h('button', { class: 'btn', onclick: () => download(`requests-${state.day || 'live'}.csv`, toCsv(rows.map((r) => ({
-      time: new Date(r.t).toLocaleString('en-IN'), api: r.api, store: r.store, status: r.status, code: r.code, message: r.message, detail: r.detail, rows: r.rows, ms: r.ms, params: r.params, ip: r.ip, request_id: r.id })))) }, 'Download CSV')),
+      time: new Date(r.t).toLocaleString('en-IN'), api: r.api, store: r.store, status: r.status, code: r.code, message: r.message, detail: r.detail, rows: r.rows, ms: r.ms, params: r.params, app_key: r.key, ip: r.ip, request_id: r.id })))) }, 'Download CSV')),
     h('div', { class: 'filters' },
       segmented([['', 'All'], ['failed', pip('failed', 'Failed')], ['rejected', pip('rejected', 'Wrong request')], ['empty', pip('empty', 'No data')], ['ok', pip('ok', 'OK')]], state.outcome, (v) => { state.outcome = v; load().catch(fail); }, 'Result'),
       text('api', 'API name'), text('store', 'Store code'), text('q', 'Bill no, IP, request ID, error text'), clear)),

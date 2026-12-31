@@ -10,6 +10,8 @@ RM Server aapki SQL query ko web API bana deta hai. Koi bhi app ek link kholkar 
 - [Nayi API banana](#nayi-api-banana)
 - [API ko call karna](#api-ko-call-karna)
 - [Error aaye to](#error-aaye-to)
+- [Keys aur admin password](#keys-aur-admin-password)
+- [Alerts aur store ki checking](#alerts-aur-store-ki-checking)
 - [Har page kya karta hai](#har-page-kya-karta-hai)
 - [Update](#update)
 - [Backup aur naya PC](#backup-aur-naya-pc)
@@ -52,9 +54,9 @@ Doosre PC ki `.env` file ho to **Use a settings file (.env)** se sab ek saath bh
 
 ## App kholna aur sign in
 
-Tray icon par right click karke **Open RM Server** chunein, ya browser mein http://localhost:5000/admin/ kholein. API key daalein. Sign in 24 ghante rehta hai.
+Tray icon par right click karke **Open RM Server** chunein, ya browser mein http://localhost:5000/admin/ kholein. Admin password daalein. Password abhi set nahi kiya ho to API key daalein. Sign in 24 ghante rehta hai.
 
-5 baar galat key daalne par 30 minute ke liye sign in band ho jata hai.
+5 baar galat password daalne par 30 minute ke liye sign in band ho jata hai.
 
 ## Nayi API banana
 
@@ -70,7 +72,8 @@ Tray icon par right click karke **Open RM Server** chunein, ya browser mein http
 
 4. App batayegi ki `@code` list mein nahi hai. **Add code** dabayein.
 5. **Test** mein store ka code aur value daalein, phir **Run test**. Data ya error wahin dikhega. SQL ki galat line laal ho jati hai.
-6. Sahi ho to **Create API** dabayein. API usi waqt live ho jati hai.
+6. Sahi ho to **Create API** dabayein.
+7. Ab **Keys that can call it** mein chunein ki kaun si key ise chala sakti hai, ya **New key** dabayein. Jab tak koi key nahi chunenge, nayi API koi nahi chala sakta. Purani (main) key nayi APIs par apne aap nahi chalti.
 
 SQL data badalne wali ho (UPDATE, DELETE, INSERT) to test se pehle app poochti hai, kyunki woh asli database par chalti hai.
 
@@ -191,6 +194,8 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 | 400 | `PARAM_INVALID` | Value galat type ki hai | Sahi number ya date bhejein |
 | 400 | `STORE_NOT_FOUND` | Store list mein nahi mila | Code dekhein. Naya store ho to **Stores** par **Refresh from Yonolight** dabayein |
 | 401 | `API_KEY_MISSING`, `API_KEY_INVALID` | Key nahi bheji ya galat hai | `X-API-Key` header dekhein |
+| 403 | `API_NOT_ALLOWED` | Is key ko ye API chalane ki ijazat nahi | **Keys** page par key mein ye API jodein, ya sahi key bhejein |
+| 403 | `API_KEY_OFF` | Key band ki hui hai | **Keys** page par chalu karein |
 | 404 | `API_NOT_FOUND` | Is naam ki API nahi hai | Naam dekhein |
 | 404 | `API_DISABLED` | API band ki hui hai | APIs page par **Live** chalu karein |
 | 500 | `SQL_ERROR` | SQL Server ne query mana kar di | `message` aur line number dekhkar SQL theek karein |
@@ -202,6 +207,27 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 | 507 | `ANSWER_TOO_LARGE` | Jawab itna bada hai ki server PC ki disk mein jagah nahi bachi | Disk khaali karein, ya kam din, columns ya stores maangein |
 | 504 | `QUERY_TIMEOUT` | Query time limit se lambi chali | Kam dinon ka data maangein ya limit badhayein |
 
+## Keys aur admin password
+
+**Admin password:** **Keys** page par set karein. Uske baad admin sirf password se khulta hai, kisi API key se nahi. Jab tak password set nahi hai, main key se hi admin khulta hai, yaani jis app ke paas woh key hai woh APIs delete bhi kar sakti hai. Password bhool jayein to server PC par tray icon ke menu mein **Reset admin password** dabayein.
+
+**Har app ki alag key:** **New key** dabayein, app ka naam likhein aur APIs chunein. Key sirf ek baar dikhti hai, usi waqt copy karke app mein daalein. Woh key sirf chuni hui APIs chalati hai.
+
+- **On / Off** se key turant band ya chalu hoti hai.
+- **New key text** se usi key ka naya text banta hai, purana usi waqt band ho jata hai.
+
+**Main key:** wahi key jo aapki apps pehle se bhejti hain. Pehle se bani APIs par chalti rehti hai. Uski list **Keys** page par badal sakte hain.
+
+## Alerts aur store ki checking
+
+**Alerts** page par:
+
+- **Automatic store checks:** stores chunein aur kitne minute mein check ho. Jo store hamesha band rehta hai use na chunein. Sirf chune hue stores check hote hain aur unhi ka alert aata hai. Store do baar fail hone par hi band maana jata hai. Login galat ho to ghante mein ek hi baar try hota hai, taaki SQL login lock na ho.
+- **Kab message aaye:** store band ho ya wapas chalu ho, ya koi API 10 minute mein 5 baar fail ho. Backup fail hone par message hamesha aata hai.
+- **Telegram, WhatsApp, Email:** jo chahiye use **Use** se chalu karein. Har ek mein **How to set it up** likha hai. **Save and send a test** se jaanch lein. WhatsApp ke liye Meta ka WhatsApp Business account aur approved template chahiye.
+
+Internet band ho to message ruka rehta hai aur 6 ghante tak dobara bheja jata hai.
+
 ## Har page kya karta hai
 
 | Page | Kaam |
@@ -210,9 +236,11 @@ Ek bhi store jawab de to status 200 aata hai, isliye har hisse ka `ok` zaroor de
 | **APIs** | API banana, badalna, test karna, purana version wapas lana |
 | **Requests** | Pichhle 14 din ki har request. Fail hui request laal dikhti hai. Filter, search aur CSV download |
 | **Stores** | Kaun sa store **Offline** hai aur kaun sa **Online**, alag-alag. Financial year aur group se chhaantein, **Check** se turant dekhein |
-| **System** | Backup, restore, limits aur server ka address |
+| **Keys** | Admin password, har app ki key |
+| **Alerts** | Stores ki apne aap checking, Telegram, WhatsApp aur email |
+| **System** | Backup, restore, port, keys, limits aur server ka address |
 
-Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **Open logs folder** aur update ki jaankari hai. Koi store baar baar connect na ho to PC par notification aata hai.
+Tray icon ke menu mein **Start**, **Stop**, **Restart**, **Failed requests**, **Open logs folder**, **Reset admin password** aur update ki jaankari hai. Koi store baar baar connect na ho to PC par notification aata hai.
 
 ## Update
 
@@ -224,7 +252,9 @@ Turant karna ho to tray icon par right click karke **Check for updates** dabayei
 
 ## Backup aur naya PC
 
-- **Backup:** **System** page par **Download backup**. Isme saari APIs hoti hain, keys aur passwords nahi.
+- **Roz ka backup:** apne aap banta hai aur data folder ke `backups` mein rehta hai. Pichhle 7 din ke rehte hain, purane khud mit jate hain. PC kharab hone se bachne ke liye **System** page par **Also save in this folder** mein Google Drive ka folder likhein (us PC par Google Drive for desktop laga hona chahiye).
+- **Haath se backup:** **System** page par **Download backup**. Backup mein saari APIs hoti hain. App keys ka sirf hash hota hai, isliye backup se koi key nahi nikal sakta, par load karne par purani app keys phir chalne lagti hain. Main key aur passwords nahi hote.
+- **Backup se delete ki hui app key** bhi wapas aa jati hai. Load karne ke baad **Keys** page dekh lein.
 - **Naye PC par:** app install karein, setup bharein, phir **System** page par **Load backup**. Same naam ki API badal jati hai, baaki waisi hi rehti hain.
 - **Galti se API delete ya kharab ho gayi:** **System** page par **Changed and deleted APIs** mein **Bring back** dabayein.
 
@@ -236,9 +266,11 @@ Sab kuch `%APPDATA%\RM Server` folder mein rehta hai (Mac par `~/Library/Applica
 |---|---|
 | `.env` | Keys aur limits. **Kisi ko na bhejein** |
 | `apis.json` | Aapki APIs |
+| `options.json` | Admin password aur app keys (hash), alerts ki settings. **Kisi ko na bhejein** |
+| `backups` | Roz ke backup |
 | `logs` | Requests aur server ka record |
 
-Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke app dobara kholein.
+Port, keys aur limits **System** page ke **Settings** mein badalti hain. Save karne par server kuch second ke liye restart hota hai. Neeche wale naam `.env` file ke hain.
 
 | Naam | Default | Matlab |
 |---|---|---|
@@ -259,7 +291,9 @@ Limit badalni ho to `.env` mein line jodein, phir tray icon se **Quit** karke ap
 
 **Ek hi store fail ho raha hai.** **Stores** page par us store ka **Check again** dabayein. Store wapas aane par connection khud ban jata hai, restart nahi karna padta.
 
-**API key bhool gaye.** Server PC par `%APPDATA%\RM Server\.env` mein `RM_API_KEY` dekhein.
+**Main API key bhool gaye.** Server PC par `%APPDATA%\RM Server\.env` mein `RM_API_KEY` dekhein.
+
+**App ki key kho gayi.** **Keys** page par **New key text** dabayein aur nayi key app mein daalein.
 
 ## Naya version nikalna
 

@@ -2,6 +2,8 @@ import { h, api, post, icon, toast, confirmBox } from './js/lib.js';
 import { hideTip } from './js/charts.js';
 import overview from './js/overview.js';
 import apis from './js/apis.js';
+import keys from './js/keys.js';
+import alerts from './js/alerts.js';
 import requests from './js/requests.js';
 import stores from './js/stores.js';
 import system from './js/system.js';
@@ -9,8 +11,10 @@ import system from './js/system.js';
 const PAGES = {
   overview: ['Overview', overview],
   apis: ['APIs', apis],
+  keys: ['Keys', keys],
   requests: ['Requests', requests],
   stores: ['Stores', stores],
+  alerts: ['Alerts', alerts],
   system: ['System', system],
 };
 const $ = (id) => document.getElementById(id);
@@ -57,7 +61,7 @@ window.addEventListener('hashchange', async () => {
   if (unsaved?.()) {
     const wanted = location.hash;
     history.replaceState(null, '', shownHash);
-    if (!(await confirmBox('Leave without saving?', 'Your changes to this API will be lost.', 'Leave'))) return;
+    if (!(await confirmBox('Leave without saving?', 'Your changes will be lost.', 'Leave'))) return;
     unsaved = null;
     history.replaceState(null, '', wanted);
   }
@@ -93,7 +97,7 @@ function lock(sec) {
     const locked = left > 0;
     $('btnLogin').disabled = locked;
     $('loginKey').disabled = locked;
-    loginError(locked ? `Too many wrong keys. Try again in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '');
+    loginError(locked ? `Too many wrong tries. Try again in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}` : '');
     if (!locked) clearInterval(lockTimer);
   };
   tick();
@@ -106,6 +110,10 @@ function showLogin() {
   appEl.hidden = true;
   gate.hidden = false;
   $('loginKey').focus();
+  api('/lock').then((l) => {
+    $('loginLabel').textContent = l.passwordSet ? 'Admin password' : 'API key';
+    $('loginHelp').textContent = l.passwordSet ? 'Use the admin password. You stay signed in for 24 hours.' : 'Use the API key set on this computer. You stay signed in for 24 hours.';
+  }).catch(() => {});
 }
 function showApp() {
   gate.hidden = true;
@@ -115,7 +123,7 @@ function showApp() {
 document.addEventListener('signed-out', () => {
   if (!appEl.hidden) {
     showLogin();
-    loginError('Your sign-in ended. Enter the API key again.');
+    loginError('Your sign-in ended. Please sign in again.');
   }
 });
 $('loginForm').addEventListener('submit', async (e) => {
@@ -128,13 +136,13 @@ $('loginForm').addEventListener('submit', async (e) => {
     showApp();
   } catch (err) {
     if (err.retryAfterSec) return lock(err.retryAfterSec);
-    loginError(Number.isFinite(err.attemptsLeft) ? `Wrong key. ${err.attemptsLeft} tries left.` : err.message);
+    loginError(Number.isFinite(err.attemptsLeft) ? `That is not right. ${err.attemptsLeft} tries left.` : err.message);
   }
   $('btnLogin').disabled = false;
   return undefined;
 });
 $('btnLogout').onclick = async () => {
-  if (unsaved?.() && !(await confirmBox('Sign out without saving?', 'Your changes to this API will be lost.', 'Sign out'))) return;
+  if (unsaved?.() && !(await confirmBox('Sign out without saving?', 'Your changes will be lost.', 'Sign out'))) return;
   await post('/logout').catch(() => {});
   showLogin();
 };

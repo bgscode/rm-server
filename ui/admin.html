@@ -15,8 +15,8 @@
     <form id="loginForm" class="login" autocomplete="off">
       <div class="brand"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>RM Server</span></div>
       <h1>Sign in</h1>
-      <p class="quiet">Use the API key set on this computer. You stay signed in for 24 hours.</p>
-      <label class="field"><span>API key</span><input id="loginKey" type="password" required /></label>
+      <p class="quiet" id="loginHelp">Use the API key set on this computer. You stay signed in for 24 hours.</p>
+      <label class="field"><span id="loginLabel">API key</span><input id="loginKey" type="password" required /></label>
       <p id="loginError" class="form-error" role="alert" hidden></p>
       <button type="submit" class="btn primary" id="btnLogin">Sign in</button>
     </form>

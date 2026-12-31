@@ -29,6 +29,9 @@ pub struct Record {
     pub method: String,
     pub path: String,
     pub ip: String,
+    /// Name of the app key that was used; none for the main key
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub api: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +330,20 @@ impl Metrics {
             .into_iter()
             .map(|r| (r["name"].as_str().unwrap_or("").to_string(), Value::Object(r)))
             .collect()
+    }
+
+    /// Failures of each API since then, with the last message. Offline stores are left out: they are told about by themselves.
+    pub fn failing(&self, since: u64) -> Vec<(String, u64, String)> {
+        let s = self.lock();
+        let mut out: BTreeMap<&String, (u64, &str)> = BTreeMap::new();
+        for r in s.recent.iter().filter(|r| r.t >= since && r.outcome() == "failed") {
+            let code = r.code.as_deref().unwrap_or("");
+            if let Some(api) = r.api.as_ref().filter(|_| !code.starts_with("STORE")) {
+                let row = out.entry(api).or_default();
+                *row = (row.0 + 1, r.message.as_deref().unwrap_or(code));
+            }
+        }
+        out.into_iter().map(|(api, (n, last))| (api.clone(), n, last.to_string())).collect()
     }
 
     pub fn overview(&self, hours: u64) -> Map<String, Value> {

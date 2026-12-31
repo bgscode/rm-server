@@ -11,12 +11,13 @@ async fn main() {
     let mut args = std::env::args().skip(if check { 2 } else { 1 });
     let data = PathBuf::from(args.next().unwrap_or_else(|| "data".into()));
     let env = PathBuf::from(args.next().unwrap_or_else(|| ".env".into()));
-    let mut settings = Settings::load(Some(&env), &data);
-    if let Ok(port) = std::env::var("PORT") {
-        settings = settings.with("PORT", &port);
-    }
+    let port = std::env::var("PORT");
+    let load = || {
+        let settings = Settings::load(Some(&env), &data);
+        if let Ok(port) = &port { settings.with("PORT", port) } else { settings }
+    };
     if check {
-        match rm_core::check::run(settings).await {
+        match rm_core::check::run(load()).await {
             Ok(failed) => std::process::exit((failed > 0) as i32),
             Err(e) => {
                 println!("Could not get the store list: {e}");
@@ -25,14 +26,23 @@ async fn main() {
         }
     }
     log::set_dir(data.join("logs"));
-    match http::start(settings, SEED).await {
-        Ok(running) => {
-            let _ = tokio::signal::ctrl_c().await;
-            running.stop().await;
-        }
-        Err(e) => {
-            log!("Could not start: {e}");
-            std::process::exit(1);
+    loop {
+        match http::start(load(), SEED).await {
+            Ok(running) => {
+                let restart = running.server.restart.clone();
+                let again = tokio::select! {
+                    _ = restart.notified() => true,
+                    _ = tokio::signal::ctrl_c() => false,
+                };
+                running.stop().await;
+                if !again {
+                    return;
+                }
+            }
+            Err(e) => {
+                log!("Could not start: {e}");
+                std::process::exit(1);
+            }
         }
     }
 }

@@ -8,6 +8,26 @@ use std::path::{Path, PathBuf};
 pub struct Settings {
     values: HashMap<String, String>,
     pub data_dir: PathBuf,
+    /// Where changes made in the admin screens are written
+    pub env_file: Option<PathBuf>,
+}
+
+/// Set or remove lines in a .env file. Everything else in it, comments too, stays as it is.
+pub fn change_env(text: &str, changes: &[(&str, Option<String>)]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    for (key, value) in changes {
+        let is_it = |l: &str| {
+            let l = l.trim_start();
+            let l = l.strip_prefix("export ").unwrap_or(l).trim_start();
+            l.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with(['=', ':']))
+        };
+        let at = lines.iter().position(|l| is_it(l));
+        lines.retain(|l| !is_it(l));
+        if let Some(v) = value {
+            lines.insert(at.unwrap_or(lines.len()).min(lines.len()), format!("{key}=\"{v}\""));
+        }
+    }
+    lines.join("\n") + "\n"
 }
 
 /// Same rules as the `dotenv` package the earlier versions used, so an existing file means the same thing.
@@ -40,7 +60,7 @@ impl Settings {
         if let Some(text) = env_file.and_then(|f| std::fs::read_to_string(f).ok()) {
             values.extend(parse_env(&text));
         }
-        Settings { values, data_dir: data_dir.to_path_buf() }
+        Settings { values, data_dir: data_dir.to_path_buf(), env_file: env_file.map(Path::to_path_buf) }
     }
 
     pub fn with(mut self, key: &str, value: &str) -> Settings {
@@ -115,6 +135,15 @@ pub struct Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_the_env_file_keeps_the_rest() {
+        let old = "# note\nPORT=5000\nRM_API_KEY='a' # mine\nexport PORT=1\nPORTS=9\n";
+        let new = change_env(old, &[("PORT", Some("81".into())), ("CACHE_MAX_MB", Some("5".into())), ("NOT_THERE", None)]);
+        assert_eq!(new, "# note\nPORT=\"81\"\nRM_API_KEY='a' # mine\nPORTS=9\nCACHE_MAX_MB=\"5\"\n");
+        assert_eq!(parse_env(&new).get("PORT").map(String::as_str), Some("81"));
+        assert!(!change_env(&new, &[("CACHE_MAX_MB", None)]).contains("CACHE"));
+    }
 
     #[test]
     fn env_file_means_what_it_always_meant() {

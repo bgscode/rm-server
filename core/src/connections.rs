@@ -199,6 +199,10 @@ impl Catalog {
         self.cache.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     pub fn info(&self) -> Value {
         let c = self.lock();
         json!({ "count": c.list.len(), "fetchedAt": (c.fetched_at > 0).then_some(c.fetched_at) })
